@@ -1,4 +1,4 @@
-const APP_VERSION = "85";
+const APP_VERSION = "86";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -1364,6 +1364,32 @@ function syncPainelPeriodForListTabs() {
   if (!state.painelAte && state.mesEnd) state.painelAte = state.mesEnd.slice(0, 10);
 }
 
+function expenseListForKind(kind) {
+  if (kind === "alasca") return state.alaskaDespesas;
+  if (kind === "gastoviagem") return state.gastosViagem;
+  return state.despesas;
+}
+
+function sameRecurringLancamento(kind, form, row) {
+  if (normCat(row.descricao) !== normCat(form.descricao)) return false;
+  if (normCat(row.categoria) !== normCat(form.categoria)) return false;
+  if (kind === "gastoviagem") {
+    return String(row.viagem || "").trim() === String(form.viagem || "").trim();
+  }
+  return true;
+}
+
+/** Já existe lançamento igual (descrição/categoria/viagem) com o mesmo vencimento? */
+function hasRecurringLancamentoOnDate(kind, form, vencIso, excludeRow = null) {
+  const venc = String(vencIso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) return false;
+  return expenseListForKind(kind).some((d) => {
+    if (excludeRow != null && d.sheetRow === excludeRow) return false;
+    if (isoDatePrefix(d.vencimento) !== venc) return false;
+    return sameRecurringLancamento(kind, form, d);
+  });
+}
+
 /** Título do período: mês inteiro → "Novembro de 2026"; senão intervalo em dd/mm/aa. */
 function painelPeriodTitleLabel() {
   const { start, end } = painelPeriodBounds();
@@ -2644,7 +2670,11 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
       <div class="chips">
         <button type="button" class="chip ${state.filtro === "todas" ? "on" : ""}" data-filtro="todas">Todas</button>
         <button type="button" class="chip ${state.filtro === "pagar" ? "on" : ""}" data-filtro="pagar">A pagar</button>
-        ${kind === "alasca" ? "" : `<button type="button" class="chip ${state.filtro === "atrasadas" ? "on" : ""}" data-filtro="atrasadas">Atrasadas</button>`}
+        ${
+          kind === "despesa" || kind === "alasca"
+            ? ""
+            : `<button type="button" class="chip ${state.filtro === "atrasadas" ? "on" : ""}" data-filtro="atrasadas">Atrasadas</button>`
+        }
         ${
           kind === "alasca"
             ? `<button type="button" class="chip ${state.alascaShowAll ? "on" : ""}" data-alasca-todas-datas>Todas as datas</button>`
@@ -3235,8 +3265,13 @@ async function saveRecurringNextMonth() {
     render();
     return;
   }
-  state._skipRecurringPrompt = true;
   const kind = resolveExpenseKind(p.sheetKind);
+  if (hasRecurringLancamentoOnDate(kind, p.form, nextVenc)) {
+    showToast(`Já há um lançamento igual com vencimento em ${isoToBR(nextVenc)}.`);
+    render();
+    return;
+  }
+  state._skipRecurringPrompt = true;
   state.sheetKind = kind;
   state.editingRow = null;
   state.form = { ...blankForm(kind), ...p.form };
@@ -3627,8 +3662,14 @@ async function saveSheet(opts = {}) {
     showToast("Salvo. Status e % calculam na planilha.");
     await refresh();
     if (savedFormSnap) {
-      state.recorrenteNextPrompt = { form: savedFormSnap, sheetKind: savedSheetKind };
-      render();
+      const nextVenc = addMonthsSameDayISO(savedFormSnap.vencimento);
+      if (
+        nextVenc &&
+        !hasRecurringLancamentoOnDate(savedSheetKind, savedFormSnap, nextVenc)
+      ) {
+        state.recorrenteNextPrompt = { form: savedFormSnap, sheetKind: savedSheetKind };
+        render();
+      }
     }
   } catch (err) {
     state.loading = false;
@@ -4169,7 +4210,12 @@ function bindRootActions() {
       state.categoriaSheetOpen = false;
       state.viagemSheetOpen = false;
       state.deleteConfirm = null;
-      if (tabBtn.dataset.tab === "alasca" && state.filtro === "atrasadas") state.filtro = "todas";
+      if (
+        (tabBtn.dataset.tab === "alasca" || tabBtn.dataset.tab === "despesas") &&
+        state.filtro === "atrasadas"
+      ) {
+        state.filtro = "todas";
+      }
       if (tabBtn.dataset.tab !== "alasca") state.alascaShowAll = false;
       if (tabBtn.dataset.tab !== "despesas") state.despesasShowAll = false;
       if (tabBtn.dataset.tab !== "gastosviagem") state.gastosViagemShowAll = false;
