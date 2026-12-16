@@ -1,4 +1,4 @@
-const APP_VERSION = "93";
+const APP_VERSION = "94";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -189,9 +189,17 @@ const PT_MONTH = {
 function serialToISO(v) {
   if (v == null || v === "") return "";
   if (typeof v === "string") {
-    const br = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    if (br) return `${br[3]}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
+    const br = v.trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})/);
+    if (br) {
+      let y = Number(br[3]);
+      if (y < 100) y += 2000;
+      return `${y}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
+    }
     if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+    if (/^\d{5}(\.\d+)?$/.test(v.trim())) {
+      const serial = Number(v);
+      if (serial > 20000 && serial < 80000) return serialToISO(serial);
+    }
     const mmy = v.toLowerCase().match(/([a-z]{3,9})[\s./\\-]+(?:de\s*)?(\d{4})/);
     if (!mmy) {
       const mmy2 = v.toLowerCase().match(/([a-z]{3,9})\.?\s*(?:de\s*)?(\d{4})/);
@@ -261,7 +269,7 @@ function truthy(v) {
   if (v === false || v === 0 || v == null || v === "") return false;
   const s = String(v).trim().toUpperCase();
   if (s === "FALSE" || s === "FALSO" || s === "NÃO" || s === "NAO" || s === "NO") return false;
-  return s === "TRUE" || s === "VERDADEIRO" || s === "SIM" || s === "PAGO" || s === "RECEBIDO" || s === "✓" || s === "☑";
+  return s === "TRUE" || s === "VERDADEIRO" || s === "SIM" || s === "PAGO" || s === "RECEBIDO" || s === "1" || s === "✓" || s === "☑";
 }
 
 function isRecorrenteSim(v) {
@@ -269,16 +277,15 @@ function isRecorrenteSim(v) {
   return s === "sim" || s === "s" || s === "yes" || s === "true" || v === true;
 }
 
-/** Valor do lançamento (coluna Valor; legado Realizado e Previsto). */
+/** Valor do lançamento: Realizado, senão Valor, senão Previsto (planilha antiga). */
 function parseDespesaValorFromRow(r, idx) {
   const pick = (i) => (i != null && i >= 0 ? num(r[i]) : 0);
-  const v =
-    pick(idx?.valor) ||
-    pick(idx?.realizado) ||
-    pick(idx?.previsto) ||
-    pick(DESP_COL.realizado) ||
-    pick(DESP_COL.previsto);
-  return v;
+  const mapped = pick(idx?.realizado) || pick(idx?.valor) || pick(idx?.previsto);
+  if (mapped) return mapped;
+  if (idx?.realizado == null && idx?.valor == null && idx?.previsto == null) {
+    return pick(11) || pick(10);
+  }
+  return 0;
 }
 
 function despValor(d) {
@@ -376,12 +383,12 @@ function despesaStatusLabel(d) {
   return despesaConsideradaPaga(d) ? "Pago" : "Pendente";
 }
 
-/** Alinhado à planilha: Pago? = TRUE, Status “Pago”, data em Pagamento ou Realizado preenchido. */
+/** Igual à fórmula de Status da planilha, mais Realizado preenchido com Pago? desmarcado. */
 function despesaConsideradaPaga(d) {
   if (!d) return false;
   if (truthy(d.pago)) return true;
   const st = String(cleanSheetStatus(d.status) || "").toLowerCase();
-  if (st === "pago") return true;
+  if (st === "pago" || st === "paga" || st.startsWith("pago ") || st.startsWith("paga ")) return true;
   if (isoDatePrefix(d.dataPagamento)) return true;
   if (num(d.realizado) > 0) return true;
   return false;
@@ -584,7 +591,7 @@ function mapHeaders(row) {
     dias: ["dias"],
     previsto: ["previsto"],
     realizado: ["realizado"],
-    valor: ["valor", "realizado"],
+    valor: ["valor"],
     pct: ["%"],
     diferenca: ["diferença", "diferenca"],
     situacao: ["situação", "situacao"],
@@ -833,7 +840,7 @@ function expenseInListMonth(d) {
   if (cIso) return cIso.slice(0, 7) === want;
   const rawYm = cellYM(d.competenciaRaw);
   if (rawYm) return rawYm === want;
-  if (d.pago) {
+  if (despesaConsideradaPaga(d)) {
     const pIso = isoDatePrefix(d.dataPagamento);
     if (pIso) return pIso.slice(0, 7) === want;
   }
@@ -848,10 +855,10 @@ function inWorkMonth(d) {
   return expenseInListMonth(d);
 }
 
-function isSummaryRow(descricao, joined) {
-  const d = descricao.toLowerCase();
-  const j = joined.toLowerCase();
-  return j.includes("total geral") || j.includes("subtotal") || d.startsWith("total") || j.includes("soma ");
+function isSummaryRow(descricao) {
+  const d = String(descricao || "").trim().toLowerCase();
+  if (!d) return false;
+  return d === "total" || d === "total geral" || d === "subtotal" || d.startsWith("total geral") || d.startsWith("subtotal");
 }
 
 function normCat(s) {
@@ -1102,9 +1109,10 @@ function parseTables(batch) {
       const descricao = String(r[idx.descricao] ?? "");
       const fonte = kind === "receita" ? String(r[idx.fonte] ?? r[idx.categoria] ?? r[2] ?? "") : "";
       const categoria = kind === "receita" ? fonte : String(r[idx.categoria] ?? (kind === "orcamento" ? r[1] : "") ?? "");
-      if (kind !== "orcamento" && !descricao && !categoria && !fonte) continue;
+      const valorLinha = kind === "despesa" ? parseDespesaValorFromRow(r, idx) : 0;
+      if (kind !== "orcamento" && !descricao && !categoria && !fonte && !valorLinha) continue;
       if (kind === "orcamento" && !isOrcamentoDataRow(categoria)) continue;
-      if (kind === "despesa" && isSummaryRow(descricao, joined)) continue;
+      if (kind === "despesa" && isSummaryRow(descricao)) continue;
       const compRaw = idx.competencia != null ? r[idx.competencia] : "";
       rows.push({
         sheetRow: i + 1,
@@ -1117,7 +1125,7 @@ function parseTables(batch) {
         vencimento: serialToISO(kind === "despesa" ? (r[idx.vencimento] ?? r[5]) : r[idx.vencimento]),
         prioridade: String(r[idx.prioridade] || ""),
         status: cleanSheetStatus(r[idx.status]),
-        valor: kind === "despesa" ? parseDespesaValorFromRow(r, idx) : 0,
+        valor: kind === "despesa" ? valorLinha : 0,
         previsto: kind === "despesa" ? despesaColNum(r, idx, "previsto") : num(r[idx.previsto]),
         realizado: kind === "despesa" ? despesaColNum(r, idx, "realizado") : num(r[idx.realizado]),
         pct: num(r[idx.pct]),
@@ -1270,18 +1278,18 @@ async function refresh() {
   try {
     const data = await batchGetRanges([
       "Config!B4:B14",
-      "Despesas!A1:U400",
+      "Despesas!A1:V1500",
       "Categorias!A1:G60",
       "Listas!G4:N20",
     ]);
     try {
-      const alaska = await batchGetRanges([sheetRange("Alasca", "A1:U400")]);
+      const alaska = await batchGetRanges([sheetRange("Alasca", "A1:V1500")]);
       data.valueRanges = data.valueRanges.concat(alaska.valueRanges);
     } catch (_) {}
     try {
       const viagemBatch = await batchGetRanges([
         sheetRange(VIAGENS_SHEET, `A${DESP_DATA_START}:E120`),
-        sheetRange(GASTOS_VIAGEM_SHEET, `A${DESP_DATA_START}:W500`),
+        sheetRange(GASTOS_VIAGEM_SHEET, `A${DESP_DATA_START}:W1500`),
       ]);
       data.valueRanges = data.valueRanges.concat(viagemBatch.valueRanges);
     } catch (e) {
@@ -1347,7 +1355,7 @@ function gastoDentroIntervaloViagem(d) {
   if (String(d.vencimento ?? "").trim() !== "") return false;
   const cIso = isoDatePrefix(d.competencia);
   if (cIso) return inRange(cIso);
-  if (d.pago) {
+  if (despesaConsideradaPaga(d)) {
     const pIso = isoDatePrefix(d.dataPagamento);
     if (pIso) return inRange(pIso);
   }
@@ -1531,7 +1539,7 @@ function expenseInPainelPeriodForList(d) {
   if (String(d.vencimento ?? "").trim() !== "") return false;
   const cIso = isoDatePrefix(d.competencia);
   if (cIso) return inRange(cIso);
-  if (d.pago) {
+  if (despesaConsideradaPaga(d)) {
     const pIso = isoDatePrefix(d.dataPagamento);
     if (pIso) return inRange(pIso);
   }
@@ -1611,7 +1619,7 @@ function gastoPorClasse503020(partial) {
   }
   if (fromOrc > 0) return fromOrc;
   return monthDespesas()
-    .filter((d) => d.pago && classeMatches(categoriaClasse(d.categoria), partial))
+    .filter((d) => despesaConsideradaPaga(d) && classeMatches(categoriaClasse(d.categoria), partial))
     .reduce((a, x) => a + despValor(x), 0);
 }
 
@@ -2014,7 +2022,7 @@ function buildCashSaldoByDay() {
   };
 
   state.despesas.forEach((d) => {
-    if (!d.pago) return;
+    if (!despesaConsideradaPaga(d)) return;
     const day = despPgtoDate(d);
     if (!day) return;
     touch(day);
@@ -2140,7 +2148,7 @@ function mesSummaries() {
 function despSubline(d) {
   const parts = [];
   if (d.vencimento) parts.push(`vence ${isoToBRShort(d.vencimento)}`);
-  if (d.pago) {
+  if (despesaConsideradaPaga(d)) {
     const pg = despPgtoDate(d);
     if (pg) parts.push(`pgto ${isoToBRShort(pg)}`);
   }
