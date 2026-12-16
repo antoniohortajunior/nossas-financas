@@ -1,4 +1,4 @@
-const APP_VERSION = "94";
+const APP_VERSION = "95";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -189,7 +189,7 @@ const PT_MONTH = {
 function serialToISO(v) {
   if (v == null || v === "") return "";
   if (typeof v === "string") {
-    const br = v.trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})/);
+    const br = v.trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4}|\d{2})(?!\d)/);
     if (br) {
       let y = Number(br[3]);
       if (y < 100) y += 2000;
