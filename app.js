@@ -1,4 +1,4 @@
-const APP_VERSION = "86";
+const APP_VERSION = "87";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -1630,16 +1630,40 @@ function findSearchHitRow(list, q) {
     return best?.sheetRow ?? null;
   }
 
+  const ql = t.toLowerCase();
+  let textBest = null;
+  for (const d of list) {
+    const desc = String(d.descricao || "").toLowerCase();
+    const cat = String(d.categoria || "").toLowerCase();
+    const vi = String(d.viagem || "").toLowerCase();
+    if (!desc.includes(ql) && !cat.includes(ql) && !vi.includes(ql)) continue;
+    if (!textBest) {
+      textBest = d;
+      continue;
+    }
+    const cmp = String(d.descricao || "").localeCompare(String(textBest.descricao || ""), "pt-BR", {
+      sensitivity: "base",
+    });
+    if (cmp < 0) textBest = d;
+  }
+  return textBest?.sheetRow ?? null;
+}
+
+function expenseKindForTab(tab = state.tab) {
+  if (tab === "alasca") return "alasca";
+  if (tab === "gastosviagem") return "gastoviagem";
+  if (tab === "despesas") return "despesa";
   return null;
 }
 
 function updateSearchHit() {
   const q = state.query.trim();
-  if (state.tab !== "despesas" || !q || (!isValueQuery(q) && !parseQueryDate(q))) {
+  const kind = expenseKindForTab();
+  if (!kind || !q) {
     state.searchHitRow = null;
     return;
   }
-  state.searchHitRow = findSearchHitRow(filteredDespesasBase(), q);
+  state.searchHitRow = findSearchHitRow(filteredDespesasBase(kind), q);
 }
 
 function despPgtoDate(d) {
@@ -2096,6 +2120,13 @@ function sortedExpenseList(kind) {
   } else if (sortMode === "lancto") {
     list.sort((a, b) => {
       const d = compareDataValorDesc(despDtLancamentoSortKey(a), despDtLancamentoSortKey(b), a, b);
+      return d !== 0 ? d : a.sheetRow - b.sheetRow;
+    });
+  } else if (sortMode === "descricao") {
+    list.sort((a, b) => {
+      const d = String(a.descricao || "").localeCompare(String(b.descricao || ""), "pt-BR", {
+        sensitivity: "base",
+      });
       return d !== 0 ? d : a.sheetRow - b.sheetRow;
     });
   } else {
@@ -2660,13 +2691,14 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
         <div class="title">${esc(title)}</div>
         <div class="sort-btns">
           <button type="button" class="linkish" data-refresh>${state.loading ? "…" : "Atualizar"}</button>
+          <button type="button" class="sort-btn ${state.despSort === "descricao" ? "on" : ""}" data-sort="descricao">descr</button>
           <button type="button" class="sort-btn ${state.despSort === "vencimento" ? "on" : ""}" data-sort="vencimento">vencto</button>
           <button type="button" class="sort-btn ${state.despSort === "pgto" ? "on" : ""}" data-sort="pgto">Pgto</button>
           <button type="button" class="sort-btn ${state.despSort === "valor" ? "on" : ""}" data-sort="valor">valor</button>
           <button type="button" class="sort-btn ${state.despSort === "lancto" ? "on" : ""}" data-sort="lancto">Lancto</button>
         </div>
       </div>
-      <input class="search" id="q" placeholder="Descrição, valor (ex.: 150,00) ou data (dd/mm/aa)" value="${esc(state.query)}" />
+      <input class="search" id="q" placeholder="Buscar descrição (Enter destaca) · valor ou data dd/mm/aa" value="${esc(state.query)}" />
       <div class="chips">
         <button type="button" class="chip ${state.filtro === "todas" ? "on" : ""}" data-filtro="todas">Todas</button>
         <button type="button" class="chip ${state.filtro === "pagar" ? "on" : ""}" data-filtro="pagar">A pagar</button>
@@ -3960,8 +3992,9 @@ function bindFormInputs() {
       if (state.searchHitRow) scrollToSearchHit();
       else {
         const q = state.query.trim();
-        if (isValueQuery(q)) showToast(`Nenhuma despesa com valor ≥ ${brl(num(q))}`);
-        else if (parseQueryDate(q)) showToast(`Nenhuma despesa com vencimento ≥ ${q}`);
+        if (isValueQuery(q)) showToast(`Nenhum lançamento com valor ≥ ${brl(num(q))}`);
+        else if (parseQueryDate(q)) showToast(`Nenhum lançamento com vencimento ≥ ${q}`);
+        else showToast("Nenhum lançamento encontrado na descrição, categoria ou viagem.");
       }
     },
     true
