@@ -233,7 +233,19 @@ body {
   font-size: 12px;
   font-family: inherit;
 }
-.painel-fonte { margin-top: 10px; }
+.painel-fonte { margin-top: 10px; align-items: center; }
+.painel-fonte .recorrentes-filter {
+  margin-left: auto;
+  padding: 6px 10px;
+  font-size: 12px;
+  min-height: 30px;
+  box-sizing: border-box;
+}
+.painel-fonte .recorrentes-filter.on {
+  border-color: var(--teal);
+  background: rgba(15, 118, 110, 0.08);
+  color: var(--teal-2);
+}
 .painel-period-hint { font-size: 11px; margin-top: 8px; margin-bottom: 4px; }
 .planilha-ref { font-size: 10px; margin: 0 0 8px; opacity: 0.85; }
 .dock-travel {
@@ -423,20 +435,25 @@ body {
 .chips { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
 .recorrentes-filter {
   margin: 0;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-radius: 99px;
   border: 1px solid var(--line);
   background: #fff;
   font-size: 12px;
   font-weight: 600;
-  gap: 8px;
+  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.recorrentes-filter.on {
+  border-color: var(--teal);
+  background: rgba(15, 118, 110, 0.08);
 }
 .recorrentes-filter input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-}
-.painel-rec-filter-row {
-  margin: 10px 0 4px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
 }
 .chip {
   font-size: 12px;

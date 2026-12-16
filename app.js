@@ -1,4 +1,4 @@
-const APP_VERSION = "88";
+const APP_VERSION = "89";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -1367,10 +1367,12 @@ function despesasPainelDataset() {
   return ds;
 }
 
-function somenteRecorrentesFilterHtml() {
+function somenteRecorrentesFilterHtml(opts = {}) {
+  const short = !!opts.short;
+  const lbl = short ? "Recorrentes" : "Somente recorrentes";
   return `
-    <label class="recorrentes-filter check-toggle">
-      <span>Somente recorrentes</span>
+    <label class="recorrentes-filter check-toggle ${state.somenteRecorrentes ? "on" : ""}">
+      <span>${lbl}</span>
       <input type="checkbox" id="chkSomenteRecorrentes" ${state.somenteRecorrentes ? "checked" : ""} />
     </label>`;
 }
@@ -2983,6 +2985,7 @@ function painelView(m) {
         <button type="button" class="chip ${state.painelFonte === "despesas" ? "on" : ""}" data-painel-fonte="despesas">Despesas</button>
         <button type="button" class="chip ${state.painelFonte === "alasca" ? "on" : ""}" data-painel-fonte="alasca">Alasca</button>
         <button type="button" class="chip ${state.painelFonte === "viagem" ? "on" : ""}" data-painel-fonte="viagem">Viagem</button>
+        ${state.painelFonte !== "viagem" ? somenteRecorrentesFilterHtml({ short: true }) : ""}
       </div>
       <div class="painel-viagem-pick ${state.painelFonte === "viagem" ? "" : "hidden"}">
         <label class="period-field" style="flex:1"><span>Viagem</span>
@@ -2993,11 +2996,6 @@ function painelView(m) {
         </label>
       </div>
       <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b>${state.painelFonte === "viagem" && state.painelViagem ? ` · ${esc(state.painelViagem)}` : ""} · período selecionado</p>
-      ${
-        state.painelFonte === "viagem"
-          ? ""
-          : `<div class="painel-rec-filter-row">${somenteRecorrentesFilterHtml()}</div>`
-      }
       ${planilhaRefHint()}
       <div class="grid2">
         <div class="kpi"><span>REALIZADO</span><b style="color:var(--rose)">${brl(m.realizado)}</b><small class="kpi-hint">só pagas</small></div>
