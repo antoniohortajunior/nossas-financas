@@ -1,4 +1,4 @@
-const APP_VERSION = "89";
+const APP_VERSION = "90";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -1116,7 +1116,7 @@ function enrichOrcamentoFromDespesas() {
     const cat = d.categoria || "Outros";
     if (!totals[cat]) totals[cat] = { previsto: 0, realizado: 0 };
     totals[cat].previsto += d.previsto;
-    totals[cat].realizado += d.pago ? (num(d.realizado) || 0) : 0;
+    totals[cat].realizado += d.pago ? despValor(d) : 0;
   });
   if (!Object.keys(totals).length) return;
   const seen = new Set(state.orcamento.map((o) => o.categoria));
@@ -1546,9 +1546,7 @@ function gastoPorClasse503020(partial) {
 }
 
 function despesasPagasTotal(list) {
-  return list
-    .filter((d) => d.pago)
-    .reduce((a, x) => a + (num(x.realizado) || 0), 0);
+  return list.filter((d) => d.pago).reduce((a, x) => a + despValor(x), 0);
 }
 
 function metrics() {
