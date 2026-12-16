@@ -1,4 +1,4 @@
-const APP_VERSION = "81";
+const APP_VERSION = "84";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -70,6 +70,7 @@ const state = {
   viagemDeleteConfirm: null,
   alascaShowAll: false,
   despesasShowAll: false,
+  gastosViagemShowAll: false,
   recorrenteNextPrompt: null,
   form: blankForm(),
 };
@@ -750,7 +751,7 @@ function isoDatePrefix(v) {
 }
 
 /**
- * Filtro das abas Despesas e Alasca (mês de Config B5/B6).
+ * Filtro por mês de trabalho (Config B5/B6) — fallback quando Painel sem datas.
  * Se há vencimento, só ele conta — nunca cai na competência repetida na planilha.
  */
 function expenseInListMonth(d) {
@@ -1256,9 +1257,39 @@ function monthAlaska() {
   return state.alaskaDespesas.filter(expenseInListMonth);
 }
 
-/** Gastos de viagem costumam cair fora do “mês de trabalho” da planilha — lista tudo e filtra só na busca/filtros. */
-function monthGastosViagem() {
-  return state.gastosViagem;
+function viagemByNome(nome) {
+  const n = String(nome || "").trim();
+  if (!n) return null;
+  return state.viagens.find((v) => String(v.nome || "").trim() === n) || null;
+}
+
+/** Gasto entra na lista se a data (vencimento em prioridade) cai no intervalo início/fim da viagem vinculada. */
+function gastoDentroIntervaloViagem(d) {
+  const trip = viagemByNome(d.viagem);
+  if (!trip) return false;
+  const ti = trip.inicio?.slice(0, 10);
+  const tf = trip.fim?.slice(0, 10);
+  if (!ti || !tf) return true;
+  const inRange = (iso10) => iso10 && iso10 >= ti && iso10 <= tf;
+  const vIso = isoDatePrefix(d.vencimento);
+  if (vIso) return inRange(vIso);
+  if (String(d.vencimento ?? "").trim() !== "") return false;
+  const cIso = isoDatePrefix(d.competencia);
+  if (cIso) return inRange(cIso);
+  if (d.pago) {
+    const pIso = isoDatePrefix(d.dataPagamento);
+    if (pIso) return inRange(pIso);
+  }
+  return false;
+}
+
+function gastosViagemInListPeriod() {
+  let list = state.gastosViagem.filter(gastoDentroIntervaloViagem);
+  if (state.painelViagem) {
+    const v = state.painelViagem;
+    list = list.filter((d) => String(d.viagem || "").trim() === v);
+  }
+  return list;
 }
 
 function viagemTripOverlapsPainel(viagemNome) {
@@ -1359,6 +1390,10 @@ function expenseInPainelPeriodForList(d) {
 
 function despesasInListPeriod() {
   return state.despesas.filter(expenseInPainelPeriodForList);
+}
+
+function alascaInListPeriod() {
+  return state.alaskaDespesas.filter(expenseInPainelPeriodForList);
 }
 
 function despesasInPainelPeriod(kind = state.painelFonte) {
@@ -1495,9 +1530,11 @@ function filteredDespesasBase(kind = "despesa") {
     kind === "alasca"
       ? state.alascaShowAll
         ? state.alaskaDespesas.slice()
-        : monthAlaska()
+        : alascaInListPeriod()
       : kind === "gastoviagem"
-        ? monthGastosViagem()
+        ? state.gastosViagemShowAll
+          ? state.gastosViagem.slice()
+          : gastosViagemInListPeriod()
         : state.despesasShowAll
           ? state.despesas.slice()
           : despesasInListPeriod();
@@ -2434,28 +2471,56 @@ function categoriaSheetView() {
 }
 
 function alascaView() {
-  const sub =
-    state.mes && state.ano
-      ? `Motorhome · ${state.mes} de ${state.ano}`
-      : "Motorhome — manutenção e acessórios";
+  const total = state.alaskaDespesas.length;
+  const { start, end } = painelPeriodBounds();
+  let sub;
+  let emptyMsg;
+  if (state.alascaShowAll) {
+    sub = `Motorhome · Todas as datas · ${total} na planilha`;
+    emptyMsg = "Nenhum lançamento do Alasca na planilha. Toque no + para lançar.";
+  } else {
+    const n = alascaInListPeriod().length;
+    const de = start ? isoToBRShort(start) : "—";
+    const ate = end ? isoToBRShort(end) : "—";
+    sub = `Motorhome · ${de} a ${ate} · ${n} no período (${total} na planilha)`;
+    emptyMsg =
+      "Nenhum lançamento do Alasca neste período. Ajuste as datas no Painel ou toque em Todas as datas.";
+  }
   return expenseTabView({
     kind: "alasca",
     subtitle: sub,
     title: "Alasca",
     fabId: "fabAlaska",
     scrollId: "alaskaScroll",
-    emptyMsg: "Nenhum lançamento do Alasca neste mês. Toque no + para lançar.",
+    emptyMsg,
   });
 }
 
 function gastosViagemView() {
+  const total = state.gastosViagem.length;
+  let sub;
+  let emptyMsg;
+  if (state.gastosViagemShowAll) {
+    sub = `Todas as datas · ${total} na planilha`;
+    emptyMsg = "Nenhum gasto de viagem na planilha. Cadastre uma viagem e toque no +.";
+  } else {
+    const n = gastosViagemInListPeriod().length;
+    const trip = state.painelViagem ? viagemByNome(state.painelViagem) : null;
+    if (trip?.inicio && trip?.fim) {
+      sub = `${trip.nome} · ${isoToBRShort(trip.inicio)} a ${isoToBRShort(trip.fim)} · ${n} no período da viagem (${total} na planilha)`;
+    } else {
+      sub = `Datas de cada viagem cadastrada · ${n} no período (${total} na planilha)`;
+    }
+    emptyMsg =
+      "Nenhum gasto dentro do período da viagem. Confira datas em Minhas Viagens ou toque em Todas as datas.";
+  }
   return expenseTabView({
     kind: "gastoviagem",
-    subtitle: "Lançamentos ligados a uma viagem",
+    subtitle: sub,
     title: "Gastos na viagem",
     fabId: "fabGastoViagem",
     scrollId: "gastosViagemScroll",
-    emptyMsg: "Nenhum gasto de viagem. Cadastre uma viagem em Minhas Viagens e toque no +.",
+    emptyMsg,
   });
 }
 
@@ -2557,13 +2622,15 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
       <div class="chips">
         <button type="button" class="chip ${state.filtro === "todas" ? "on" : ""}" data-filtro="todas">Todas</button>
         <button type="button" class="chip ${state.filtro === "pagar" ? "on" : ""}" data-filtro="pagar">A pagar</button>
-        <button type="button" class="chip ${state.filtro === "atrasadas" ? "on" : ""}" data-filtro="atrasadas">Atrasadas</button>
+        ${kind === "alasca" ? "" : `<button type="button" class="chip ${state.filtro === "atrasadas" ? "on" : ""}" data-filtro="atrasadas">Atrasadas</button>`}
         ${
           kind === "alasca"
             ? `<button type="button" class="chip ${state.alascaShowAll ? "on" : ""}" data-alasca-todas-datas>Todas as datas</button>`
             : kind === "despesa"
               ? `<button type="button" class="chip ${state.despesasShowAll ? "on" : ""}" data-despesas-todas-datas>Todas as datas</button>`
-              : ""
+              : kind === "gastoviagem"
+                ? `<button type="button" class="chip ${state.gastosViagemShowAll ? "on" : ""}" data-gastos-viagem-todas-datas>Todas as datas</button>`
+                : ""
         }
         ${state.catFilter ? `<button type="button" class="chip chip-cat on" data-clear-cat>✕ ${esc(state.catFilter)}</button>` : ""}
       </div>
@@ -2812,8 +2879,8 @@ function painelView(m) {
         <div class="kpi"><span>RECORRENTES FUTUROS</span><b style="color:var(--amber)">${brl(m.recorrentesFuturos)}</b><small class="kpi-hint">recorrentes não pagas</small></div>
       </div>
       <div class="section">Resumo</div>
-      <div class="alert"><span class="dot" style="background:${m.realizado <= m.previsto ? "var(--emerald)" : "var(--rose)"}"></span> ${m.realizado <= m.previsto ? "Despesas pagas ainda dentro do previsto" : "Você já gastou mais do que o previsto neste mês"}</div>
-      <div class="alert"><span class="dot" style="background:${m.atrasadas ? "var(--rose)" : m.breve ? "var(--amber)" : "var(--emerald)"}"></span> ${m.atrasadas ? `${m.atrasadas} conta(s) atrasada(s)` : m.breve ? `${m.breve} conta(s) vencem em breve` : "Nenhuma conta atrasada no mês"}</div>
+      <div class="alert"><span class="dot" style="background:${m.realizado <= m.previsto ? "var(--emerald)" : "var(--rose)"}"></span> ${m.realizado <= m.previsto ? "Despesas pagas ainda dentro do previsto" : "Você já gastou mais do que o previsto no período"}</div>
+      <div class="alert"><span class="dot" style="background:${m.atrasadas ? "var(--rose)" : m.breve ? "var(--amber)" : "var(--emerald)"}"></span> ${m.atrasadas ? `${m.atrasadas} conta(s) atrasada(s)` : m.breve ? `${m.breve} conta(s) vencem em breve` : "Nenhuma conta atrasada no período"}</div>
       <div class="alert"><span class="dot" style="background:${m.economia >= 0 ? "var(--emerald)" : "var(--rose)"}"></span> Economia vs. previsto: ${brl(m.economia)}</div>
       <div class="section">Gastos por categoria</div>
       ${painelCategoriasPieHtml()}
@@ -2837,17 +2904,20 @@ function orcamentoBody(m) {
     })
     .join("");
   const deg = Math.min(m.usoLimite, 1) * 360;
+  const { start, end } = painelPeriodBounds();
+  const periodLbl =
+    start && end ? `${isoToBRShort(start)} a ${isoToBRShort(end)}` : `${state.mes} ${state.ano}`;
   return `
       <div class="ring-wrap">
         <div class="ring" style="background:conic-gradient(var(--teal) 0 ${deg}deg,#e2e8f0 ${deg}deg 360deg)"><i>${Math.round(m.usoLimite * 100)}%</i></div>
         <div>
-          <div style="font-size:12px;color:var(--muted)">${esc(state.mes)} ${esc(state.ano)}</div>
+          <div style="font-size:12px;color:var(--muted)">Painel · ${esc(periodLbl)}</div>
           <div style="font-weight:700;margin-top:4px">${brl(m.realizado)} / ${brl(m.limite)}</div>
-          <div style="font-size:12px;color:var(--muted);margin-top:4px">Restam ${brl(Math.max(m.limite - m.realizado, 0))} no mês</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px">Restam ${brl(Math.max(m.limite - m.realizado, 0))} no período</div>
         </div>
       </div>
       <div class="section">Por categoria</div>
-      ${rows || `<div class="empty">Sem categorias neste mês.</div>`}`;
+      ${rows || `<div class="empty">Sem categorias no período do Painel.</div>`}`;
 }
 
 function orcamentoOverlay(m) {
@@ -3788,7 +3858,8 @@ function doPagoSwitch() {
   readFormFromDom();
   const next = !state.form.pago;
   if (next) {
-    const kind = state.sheetKind === "receita" ? "receita" : "despesa";
+    const kind =
+      state.sheetKind === "receita" ? "receita" : resolveExpenseKind(state.sheetKind);
     const trial = { ...state.form, pago: true };
     const err = validatePagoRecebido(trial, kind);
     if (err) {
@@ -3861,8 +3932,10 @@ function bindRootActions() {
     if (refreshBtn) {
       e.preventDefault();
       e.stopPropagation();
-      if (refreshBtn.id === "btnPainelPeriod" || refreshBtn.closest(".period-row")) {
+      if (state.tab === "painel" || document.getElementById("painelDe")) {
         syncPainelPeriodFromDom();
+      } else {
+        loadPainelPeriodFromStore();
       }
       refresh();
       return;
@@ -3954,6 +4027,13 @@ function bindRootActions() {
     if (despesasAllBtn) {
       e.preventDefault();
       state.despesasShowAll = !state.despesasShowAll;
+      render();
+      return;
+    }
+    const gastosViagemAllBtn = e.target.closest("[data-gastos-viagem-todas-datas]");
+    if (gastosViagemAllBtn) {
+      e.preventDefault();
+      state.gastosViagemShowAll = !state.gastosViagemShowAll;
       render();
       return;
     }
@@ -4068,8 +4148,10 @@ function bindRootActions() {
       state.categoriaSheetOpen = false;
       state.viagemSheetOpen = false;
       state.deleteConfirm = null;
+      if (tabBtn.dataset.tab === "alasca" && state.filtro === "atrasadas") state.filtro = "todas";
       if (tabBtn.dataset.tab !== "alasca") state.alascaShowAll = false;
       if (tabBtn.dataset.tab !== "despesas") state.despesasShowAll = false;
+      if (tabBtn.dataset.tab !== "gastosviagem") state.gastosViagemShowAll = false;
       render();
       return;
     }
