@@ -1,4 +1,4 @@
-const APP_VERSION = "76";
+const APP_VERSION = "78";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -70,6 +70,7 @@ const state = {
   viagemDeleteConfirm: null,
   alascaShowAll: false,
   despesasShowAll: false,
+  recorrenteNextPrompt: null,
   form: blankForm(),
 };
 
@@ -260,6 +261,23 @@ function truthy(v) {
   const s = String(v).trim().toUpperCase();
   if (s === "FALSE" || s === "FALSO" || s === "NÃO" || s === "NAO" || s === "NO") return false;
   return s === "TRUE" || s === "VERDADEIRO" || s === "SIM" || s === "PAGO" || s === "RECEBIDO" || s === "✓" || s === "☑";
+}
+
+function isRecorrenteSim(v) {
+  const s = String(v ?? "").trim().toLowerCase();
+  return s === "sim" || s === "s" || s === "yes" || s === "true" || v === true;
+}
+
+/** Mesmo dia no mês seguinte (ex.: 31/01 → 28/02). */
+function addMonthsSameDayISO(iso) {
+  const base = String(iso || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return "";
+  const [y, m, d] = base.split("-").map(Number);
+  const dt = new Date(y, m - 1 + 1, d);
+  const yy = dt.getFullYear();
+  const mo = String(dt.getMonth() + 1).padStart(2, "0");
+  const da = String(dt.getDate()).padStart(2, "0");
+  return `${yy}-${mo}-${da}`;
 }
 
 function receitaRecebida(r) {
@@ -1420,6 +1438,16 @@ function metrics() {
       );
     })
     .reduce((a, x) => a + (x.limite || 0), 0);
+  let recorrentesPagas = 0;
+  let recorrentesFuturos = 0;
+  for (const d of ds) {
+    if (!isRecorrenteSim(d.recorrente)) continue;
+    if (d.pago) recorrentesPagas += num(d.realizado) || num(d.previsto);
+    else {
+      const venc = String(d.vencimento || "").slice(0, 10);
+      if (venc && venc >= todayISO()) recorrentesFuturos += num(d.previsto);
+    }
+  }
   return {
     previsto,
     realizado,
@@ -1430,6 +1458,8 @@ function metrics() {
     uso: previsto ? realizado / previsto : 0,
     limite,
     usoLimite: limite ? realizado / limite : 0,
+    recorrentesPagas,
+    recorrentesFuturos,
     painelFonte: state.painelFonte,
   };
 }
@@ -2754,10 +2784,10 @@ function painelView(m) {
       <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b>${state.painelFonte === "viagem" && state.painelViagem ? ` · ${esc(state.painelViagem)}` : ""} · período selecionado</p>
       ${planilhaRefHint()}
       <div class="grid2">
-        <div class="kpi"><span>PREVISTO</span><b>${brl(m.previsto)}</b><small class="kpi-hint">no período</small></div>
         <div class="kpi"><span>REALIZADO</span><b style="color:var(--rose)">${brl(m.realizado)}</b><small class="kpi-hint">só pagas</small></div>
-        <div class="kpi"><span>USO DO PLANO</span><b>${m.previsto ? pct(m.uso * 100) : "—"}</b><small class="kpi-hint">realizado ÷ previsto</small></div>
         <div class="kpi"><span>A PAGAR</span><b style="color:var(--violet)">${brl(m.pagar)}</b><small class="kpi-hint">previsto em aberto</small></div>
+        <div class="kpi"><span>RECORRENTES</span><b style="color:var(--teal)">${brl(m.recorrentesPagas)}</b><small class="kpi-hint">recorrentes já pagas</small></div>
+        <div class="kpi"><span>RECORRENTES FUTUROS</span><b style="color:var(--amber)">${brl(m.recorrentesFuturos)}</b><small class="kpi-hint">recorrentes a vencer</small></div>
       </div>
       <div class="section">Resumo</div>
       <div class="alert"><span class="dot" style="background:${m.realizado <= m.previsto ? "var(--emerald)" : "var(--rose)"}"></span> ${m.realizado <= m.previsto ? "Despesas pagas ainda dentro do previsto" : "Você já gastou mais do que o previsto neste mês"}</div>
@@ -2980,6 +3010,10 @@ function sheetView() {
           <label>Tipo de pgto</label>
           <select id="fTipoPgto">${options(L.pagamentos, f.tipoPgto)}</select>
         </div>
+        <label class="toggle check-toggle">
+          <span>Recorrente</span>
+          <input type="checkbox" id="fRecorrenteChk" ${isRecorrenteSim(f.recorrente) ? "checked" : ""} />
+        </label>
         <button type="button" class="more" id="moreBtn">${state.moreOpen ? "Menos detalhes" : "Mais detalhes"}</button>
         <div class="${state.moreOpen ? "" : "hidden"}" id="extra">
           <div class="row2">
@@ -2988,9 +3022,8 @@ function sheetView() {
           </div>
           <div class="row2">
             <div class="field"><label>Conta</label><select id="fConta">${options(L.contas, f.conta)}</select></div>
-            <div class="field"><label>Recorrente</label><select id="fRec">${options(["Não", "Sim"], f.recorrente)}</select></div>
+            <div class="field"><label>Parcela</label><input id="fParc" value="${esc(f.parcela)}" placeholder="Ex.: 3/12" /></div>
           </div>
-          <div class="field"><label>Parcela</label><input id="fParc" value="${esc(f.parcela)}" placeholder="Ex.: 3/12" /></div>
           <div class="field"><label>Observações</label><input id="fObs" value="${esc(f.observacoes)}" placeholder="Opcional" /></div>
         </div>`;
   const editingDesp =
@@ -3053,8 +3086,57 @@ function appView() {
   else if (state.tab === "gastosviagem") body = gastosViagemView();
   else body = painelView(m);
   const orc = state.orcamentoOpen ? orcamentoOverlay(m) : "";
-  return `<div class="app ${state.loading ? "busy" : ""}">${body}${bottomDock()}${orc}${categoriaSheetView()}${viagemCadastroSheetView()}${sheetView()}
+  return `<div class="app ${state.loading ? "busy" : ""}">${body}${bottomDock()}${orc}${categoriaSheetView()}${viagemCadastroSheetView()}${sheetView()}${recorrenteNextOverlayHtml()}
     <div class="toast ${state.toast ? "show" : ""}">${esc(state.toast)}</div></div>`;
+}
+
+function recorrenteNextOverlayHtml() {
+  if (!state.recorrenteNextPrompt) return "";
+  const f = state.recorrenteNextPrompt.form;
+  const prox = addMonthsSameDayISO(f.vencimento);
+  const proxBr = prox ? isoToBR(prox) : "—";
+  return `
+    <div class="confirm-overlay" id="recorrenteNextOverlay" role="dialog" aria-modal="true">
+      <div class="confirm-box">
+        <h3>Lançar previsão no mês seguinte?</h3>
+        <p>Deseja criar uma previsão de <strong>${esc(f.descricao || "esta despesa")}</strong> com vencimento em <strong>${esc(proxBr)}</strong> (mesmo dia do mês seguinte)?</p>
+        <div class="confirm-actions">
+          <button type="button" class="confirm-no" id="recorrenteNextNo">Não</button>
+          <button type="button" class="confirm-yes" id="recorrenteNextYes" style="background:var(--teal)">Sim</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function closeRecorrenteNextPrompt() {
+  state.recorrenteNextPrompt = null;
+  render();
+}
+
+async function saveRecurringNextMonth() {
+  const p = state.recorrenteNextPrompt;
+  if (!p) return;
+  state.recorrenteNextPrompt = null;
+  const nextVenc = addMonthsSameDayISO(p.form.vencimento);
+  if (!nextVenc) {
+    showToast("Informe um vencimento válido antes de repetir.");
+    render();
+    return;
+  }
+  state._skipRecurringPrompt = true;
+  state.sheetKind = p.sheetKind;
+  state.editingRow = null;
+  state.form = { ...blankForm(p.sheetKind), ...p.form };
+  state.form.vencimento = nextVenc;
+  state.form.pago = false;
+  state.form.realizado = "";
+  state.form.dataPagamento = "";
+  state.form.recorrente = "Sim";
+  try {
+    await saveSheet();
+  } finally {
+    state._skipRecurringPrompt = false;
+  }
 }
 
 function scrollToSearchHit() {
@@ -3113,8 +3195,8 @@ function readFormFromDom() {
     state.form.tipo = $("fTipo").value;
     state.form.prioridade = $("fPrio").value;
     state.form.conta = $("fConta").value;
-    state.form.recorrente = $("fRec").value;
-    state.form.parcela = $("fParc").value;
+    if ($("fRecorrenteChk")) state.form.recorrente = $("fRecorrenteChk").checked ? "Sim" : "Não";
+    state.form.parcela = $("fParc") ? $("fParc").value : state.form.parcela;
     state.form.observacoes = $("fObs").value;
   }
 }
@@ -3244,6 +3326,28 @@ async function saveSheet() {
   const isRec = state.sheetKind === "receita";
   const isAlaska = state.sheetKind === "alasca";
   const isGastoViagem = state.sheetKind === "gastoviagem";
+  const offerRecurFollowUp =
+    !state._skipRecurringPrompt &&
+    !isRec &&
+    (state.sheetKind === "despesa" || state.sheetKind === "alasca" || state.sheetKind === "gastoviagem") &&
+    isRecorrenteSim(f.recorrente);
+  const savedFormSnap = offerRecurFollowUp
+    ? {
+        descricao: f.descricao,
+        categoria: f.categoria,
+        tipo: f.tipo,
+        vencimento: f.vencimento,
+        prioridade: f.prioridade,
+        previsto: f.previsto,
+        tipoPgto: f.tipoPgto,
+        conta: f.conta,
+        parcela: f.parcela,
+        observacoes: f.observacoes,
+        viagem: f.viagem,
+        recorrente: "Sim",
+      }
+    : null;
+  const savedSheetKind = state.sheetKind;
   if (isAlaska) {
     try {
       await getAlaskaSheetId();
@@ -3405,6 +3509,10 @@ async function saveSheet() {
     state.editingRow = null;
     showToast("Salvo. Status e % calculam na planilha.");
     await refresh();
+    if (savedFormSnap) {
+      state.recorrenteNextPrompt = { form: savedFormSnap, sheetKind: savedSheetKind };
+      render();
+    }
   } catch (err) {
     state.loading = false;
     let msg = err.message || String(err);
@@ -3983,6 +4091,14 @@ function bindRootActions() {
       if (state.deleteConfirm?.row) {
         deleteExpense(state.deleteConfirm.row, state.deleteConfirm.kind || "despesa");
       }
+    }
+    if (e.target.closest("#recorrenteNextNo")) {
+      e.preventDefault();
+      closeRecorrenteNextPrompt();
+    }
+    if (e.target.closest("#recorrenteNextYes")) {
+      e.preventDefault();
+      void saveRecurringNextMonth();
     }
   };
   document.addEventListener("click", onRootTap, true);

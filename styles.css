@@ -683,6 +683,16 @@ body {
   position: absolute; top: 2px; left: 2px; transition: left 0.2s; font-style: normal;
 }
 .switch.on i { left: 20px; }
+.check-toggle {
+  cursor: pointer;
+  gap: 12px;
+}
+.check-toggle input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--teal);
+  flex-shrink: 0;
+}
 .more {
   margin-top: 14px; border: 0; background: transparent; color: var(--teal-2);
   font-weight: 700; font-size: 13px; font-family: inherit;
