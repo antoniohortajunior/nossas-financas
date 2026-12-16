@@ -1,4 +1,4 @@
-const APP_VERSION = "80";
+const APP_VERSION = "81";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -278,6 +278,23 @@ function addMonthsSameDayISO(iso) {
   const mo = String(dt.getMonth() + 1).padStart(2, "0");
   const da = String(dt.getDate()).padStart(2, "0");
   return `${yy}-${mo}-${da}`;
+}
+
+function normalizeExpenseKind(k) {
+  const s = String(k ?? "").trim().toLowerCase();
+  if (s === "alasca" || s === "alaska") return "alasca";
+  if (s === "gastoviagem") return "gastoviagem";
+  if (s === "receita") return "receita";
+  return "despesa";
+}
+
+/** Aba da planilha ao gravar despesa (respeita Alasca / Gastos Viagem mesmo com sheet fechado). */
+function resolveExpenseKind(preferred) {
+  const k = normalizeExpenseKind(preferred ?? state.sheetKind);
+  if (k === "alasca" || k === "gastoviagem") return k;
+  if (state.tab === "alasca") return "alasca";
+  if (state.tab === "gastosviagem") return "gastoviagem";
+  return "despesa";
 }
 
 function receitaRecebida(r) {
@@ -3129,16 +3146,17 @@ async function saveRecurringNextMonth() {
     return;
   }
   state._skipRecurringPrompt = true;
-  state.sheetKind = p.sheetKind;
+  const kind = resolveExpenseKind(p.sheetKind);
+  state.sheetKind = kind;
   state.editingRow = null;
-  state.form = { ...blankForm(p.sheetKind), ...p.form };
+  state.form = { ...blankForm(kind), ...p.form };
   state.form.vencimento = nextVenc;
   state.form.pago = false;
   state.form.realizado = "";
   state.form.dataPagamento = "";
   state.form.recorrente = "Sim";
   try {
-    await saveSheet();
+    await saveSheet({ explicitKind: kind });
   } finally {
     state._skipRecurringPrompt = false;
   }
@@ -3325,17 +3343,20 @@ async function resolveNewDespRow(sheetTitle, meta, rows) {
   return start + used.size;
 }
 
-async function saveSheet() {
+async function saveSheet(opts = {}) {
   if (state._saveSheetBusy) return;
   readFormFromDom();
   const f = state.form;
-  const isRec = state.sheetKind === "receita";
-  const isAlaska = state.sheetKind === "alasca";
-  const isGastoViagem = state.sheetKind === "gastoviagem";
+  const kind =
+    state.sheetKind === "receita" ? "receita" : resolveExpenseKind(opts.explicitKind ?? state.sheetKind);
+  if (kind !== "receita") state.sheetKind = kind;
+  const isRec = kind === "receita";
+  const isAlaska = kind === "alasca";
+  const isGastoViagem = kind === "gastoviagem";
   const offerRecurFollowUp =
     !state._skipRecurringPrompt &&
     !isRec &&
-    (state.sheetKind === "despesa" || state.sheetKind === "alasca" || state.sheetKind === "gastoviagem") &&
+    (kind === "despesa" || kind === "alasca" || kind === "gastoviagem") &&
     isRecorrenteSim(f.recorrente);
   const savedFormSnap = offerRecurFollowUp
     ? {
@@ -3353,7 +3374,7 @@ async function saveSheet() {
         recorrente: "Sim",
       }
     : null;
-  const savedSheetKind = state.sheetKind;
+  const savedSheetKind = kind;
   if (isAlaska) {
     try {
       await getAlaskaSheetId();
@@ -3482,7 +3503,7 @@ async function saveSheet() {
         tipoPgto: f.tipoPgto || "",
         viagem: isGastoViagem ? String(f.viagem || "").trim() : "",
       };
-  if (!isRec && (state.sheetKind === "despesa" || state.sheetKind === "alasca" || state.sheetKind === "gastoviagem")) {
+  if (!isRec && (kind === "despesa" || kind === "alasca" || kind === "gastoviagem")) {
     writes.dataPagamento = f.pago ? isoToBR(despesaDataPagamento(f)) : "";
     if (!state.editingRow) writes.dtLancamento = nowDateTimeBR();
   }
