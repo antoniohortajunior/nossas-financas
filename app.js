@@ -1,4 +1,4 @@
-const APP_VERSION = "75";
+const APP_VERSION = "76";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -69,6 +69,7 @@ const state = {
   viagemCadastroForm: { nome: "", inicio: "", fim: "", previsto: "" },
   viagemDeleteConfirm: null,
   alascaShowAll: false,
+  despesasShowAll: false,
   form: blankForm(),
 };
 
@@ -1293,13 +1294,36 @@ function painelPeriodBounds() {
 function expenseInPainelPeriod(d) {
   const { start, end } = painelPeriodBounds();
   if (!start || !end) return inWorkMonth(d);
-  const comp = d.competencia?.slice(0, 10);
-  const venc = d.vencimento?.slice(0, 10);
-  const pgto = d.dataPagamento?.slice(0, 10);
-  if (comp && comp >= start && comp <= end) return true;
-  if (pgto && pgto >= start && pgto <= end) return true;
+  const comp = isoDatePrefix(d.competencia);
+  const venc = isoDatePrefix(d.vencimento);
+  const pgto = isoDatePrefix(d.dataPagamento);
   if (venc && venc >= start && venc <= end) return true;
+  if (pgto && pgto >= start && pgto <= end) return true;
+  if (comp && comp >= start && comp <= end) return true;
   return false;
+}
+
+/** Lista Despesas: mesmo intervalo do Painel (Início/Fim), priorizando vencimento. */
+function expenseInPainelPeriodForList(d) {
+  const { start, end } = painelPeriodBounds();
+  if (!start || !end) return expenseInListMonth(d);
+  const inRange = (iso10) => iso10 && iso10 >= start && iso10 <= end;
+  const vIso = isoDatePrefix(d.vencimento);
+  if (vIso) return inRange(vIso);
+  if (String(d.vencimento ?? "").trim() !== "") return false;
+  const cIso = isoDatePrefix(d.competencia);
+  if (cIso) return inRange(cIso);
+  if (d.pago) {
+    const pIso = isoDatePrefix(d.dataPagamento);
+    if (pIso) return inRange(pIso);
+  }
+  const rawIso = isoDatePrefix(d.competenciaRaw);
+  if (rawIso) return inRange(rawIso);
+  return false;
+}
+
+function despesasInListPeriod() {
+  return state.despesas.filter(expenseInPainelPeriodForList);
 }
 
 function despesasInPainelPeriod(kind = state.painelFonte) {
@@ -1422,7 +1446,9 @@ function filteredDespesasBase(kind = "despesa") {
         : monthAlaska()
       : kind === "gastoviagem"
         ? monthGastosViagem()
-        : monthDespesas();
+        : state.despesasShowAll
+          ? state.despesas.slice()
+          : despesasInListPeriod();
   if (state.catFilter) {
     const nk = normCat(state.catFilter);
     list = list.filter((d) => normCat(d.categoria) === nk);
@@ -2483,7 +2509,9 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
         ${
           kind === "alasca"
             ? `<button type="button" class="chip ${state.alascaShowAll ? "on" : ""}" data-alasca-todas-datas>Todas as datas</button>`
-            : ""
+            : kind === "despesa"
+              ? `<button type="button" class="chip ${state.despesasShowAll ? "on" : ""}" data-despesas-todas-datas>Todas as datas</button>`
+              : ""
         }
         ${state.catFilter ? `<button type="button" class="chip chip-cat on" data-clear-cat>✕ ${esc(state.catFilter)}</button>` : ""}
       </div>
@@ -2834,19 +2862,27 @@ function mesView() {
 }
 
 function despesasView() {
-  const n = monthDespesas().length;
   const total = state.despesas.length;
-  const sub =
-    state.mes && state.ano
-      ? `Lançamentos de ${state.mes} de ${state.ano} · ${n} no mês (${total} na planilha)`
-      : `Lançamentos do mês · ${n} no mês`;
+  const { start, end } = painelPeriodBounds();
+  let sub;
+  let emptyMsg;
+  if (state.despesasShowAll) {
+    sub = `Todas as datas · ${total} na planilha`;
+    emptyMsg = "Nenhuma despesa na planilha. Toque no + para lançar.";
+  } else {
+    const n = despesasInListPeriod().length;
+    const de = start ? isoToBRShort(start) : "—";
+    const ate = end ? isoToBRShort(end) : "—";
+    sub = `Período ${de} a ${ate} · ${n} no período (${total} na planilha)`;
+    emptyMsg = "Nenhuma despesa neste período. Ajuste as datas no Painel ou toque em Todas as datas.";
+  }
   return expenseTabView({
     kind: "despesa",
     subtitle: sub,
     title: "Despesas",
     fabId: "fab",
     scrollId: "despScroll",
-    emptyMsg: "Nenhuma despesa neste mês. Toque no + para lançar.",
+    emptyMsg,
   });
 }
 
@@ -3666,6 +3702,13 @@ function bindFormInputs() {
   document.addEventListener(
     "change",
     (e) => {
+      if (e.target.id === "painelDe" || e.target.id === "painelAte") {
+        if (e.target.id === "painelDe") state.painelDe = e.target.value || "";
+        else state.painelAte = e.target.value || "";
+        savePainelPeriodToStore();
+        render();
+        return;
+      }
       if (e.target.id !== "painelViagemSel") return;
       state.painelViagem = e.target.value || "";
       savePainelPeriodToStore();
@@ -3769,6 +3812,13 @@ function bindRootActions() {
     if (alascaAllBtn) {
       e.preventDefault();
       state.alascaShowAll = !state.alascaShowAll;
+      render();
+      return;
+    }
+    const despesasAllBtn = e.target.closest("[data-despesas-todas-datas]");
+    if (despesasAllBtn) {
+      e.preventDefault();
+      state.despesasShowAll = !state.despesasShowAll;
       render();
       return;
     }
@@ -3876,6 +3926,7 @@ function bindRootActions() {
     const tabBtn = e.target.closest("[data-tab]");
     if (tabBtn) {
       e.preventDefault();
+      if (state.tab === "painel") syncPainelPeriodFromDom();
       state.tab = tabBtn.dataset.tab;
       state.sheetOpen = false;
       state.orcamentoOpen = false;
@@ -3883,6 +3934,7 @@ function bindRootActions() {
       state.viagemSheetOpen = false;
       state.deleteConfirm = null;
       if (tabBtn.dataset.tab !== "alasca") state.alascaShowAll = false;
+      if (tabBtn.dataset.tab !== "despesas") state.despesasShowAll = false;
       render();
       return;
     }
