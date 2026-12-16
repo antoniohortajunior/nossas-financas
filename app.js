@@ -1,4 +1,4 @@
-const APP_VERSION = "79";
+const APP_VERSION = "80";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -1439,14 +1439,19 @@ function metrics() {
     })
     .reduce((a, x) => a + (x.limite || 0), 0);
   let recorrentesPagas = 0;
-  let recorrentesFuturos = 0;
   for (const d of ds) {
-    if (!isRecorrenteSim(d.recorrente)) continue;
-    if (d.pago) recorrentesPagas += num(d.realizado) || num(d.previsto);
-    else {
-      const venc = String(d.vencimento || "").slice(0, 10);
-      if (venc && venc >= todayISO()) recorrentesFuturos += num(d.previsto);
-    }
+    if (!isRecorrenteSim(d.recorrente) || !d.pago) continue;
+    recorrentesPagas += num(d.realizado) || num(d.previsto);
+  }
+  let recorrentesFuturos = 0;
+  let recList = expenseRows(state.painelFonte);
+  if (state.painelFonte === "viagem" && state.painelViagem) {
+    const v = state.painelViagem;
+    recList = recList.filter((d) => String(d.viagem || "").trim() === v);
+  }
+  for (const d of recList) {
+    if (!isRecorrenteSim(d.recorrente) || d.pago) continue;
+    recorrentesFuturos += num(d.previsto);
   }
   return {
     previsto,
@@ -2787,7 +2792,7 @@ function painelView(m) {
         <div class="kpi"><span>REALIZADO</span><b style="color:var(--rose)">${brl(m.realizado)}</b><small class="kpi-hint">só pagas</small></div>
         <div class="kpi"><span>A PAGAR</span><b style="color:var(--violet)">${brl(m.pagar)}</b><small class="kpi-hint">previsto em aberto</small></div>
         <div class="kpi"><span>RECORRENTES</span><b style="color:var(--teal)">${brl(m.recorrentesPagas)}</b><small class="kpi-hint">recorrentes já pagas</small></div>
-        <div class="kpi"><span>RECORRENTES FUTUROS</span><b style="color:var(--amber)">${brl(m.recorrentesFuturos)}</b><small class="kpi-hint">recorrentes a vencer</small></div>
+        <div class="kpi"><span>RECORRENTES FUTUROS</span><b style="color:var(--amber)">${brl(m.recorrentesFuturos)}</b><small class="kpi-hint">recorrentes não pagas</small></div>
       </div>
       <div class="section">Resumo</div>
       <div class="alert"><span class="dot" style="background:${m.realizado <= m.previsto ? "var(--emerald)" : "var(--rose)"}"></span> ${m.realizado <= m.previsto ? "Despesas pagas ainda dentro do previsto" : "Você já gastou mais do que o previsto neste mês"}</div>
