@@ -1,4 +1,4 @@
-const APP_VERSION = "92";
+const APP_VERSION = "93";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -373,7 +373,24 @@ function receitaStatusLabel(r) {
 function despesaStatusLabel(d) {
   const fromSheet = cleanSheetStatus(d.status);
   if (fromSheet) return fromSheet;
-  return d.pago ? "Pago" : "Pendente";
+  return despesaConsideradaPaga(d) ? "Pago" : "Pendente";
+}
+
+/** Alinhado à planilha: Pago? = TRUE, Status “Pago”, data em Pagamento ou Realizado preenchido. */
+function despesaConsideradaPaga(d) {
+  if (!d) return false;
+  if (truthy(d.pago)) return true;
+  const st = String(cleanSheetStatus(d.status) || "").toLowerCase();
+  if (st === "pago") return true;
+  if (isoDatePrefix(d.dataPagamento)) return true;
+  if (num(d.realizado) > 0) return true;
+  return false;
+}
+
+function despesaColNum(r, idx, field) {
+  const i = idx?.[field];
+  if (i == null || i < 0) return 0;
+  return num(r[i]);
 }
 
 function valorReceitaRecebida(r) {
@@ -513,8 +530,8 @@ function parseGastosViagemFixed(values, despIdx) {
       prioridade: String(r[idx.prioridade] ?? r[7] ?? ""),
       status: cleanSheetStatus(r[idx.status] ?? r[8]),
       valor: parseDespesaValorFromRow(r, idx),
-      previsto: 0,
-      realizado: 0,
+      previsto: despesaColNum(r, idx, "previsto"),
+      realizado: despesaColNum(r, idx, "realizado"),
       pct: num(r[idx.pct]),
       situacao: String(r[idx.situacao] ?? ""),
       dataPagamento: serialToISO(r[idx.dataPagamento] ?? r[6]),
@@ -1101,8 +1118,8 @@ function parseTables(batch) {
         prioridade: String(r[idx.prioridade] || ""),
         status: cleanSheetStatus(r[idx.status]),
         valor: kind === "despesa" ? parseDespesaValorFromRow(r, idx) : 0,
-        previsto: kind === "despesa" ? 0 : num(r[idx.previsto]),
-        realizado: kind === "despesa" ? 0 : num(r[idx.realizado]),
+        previsto: kind === "despesa" ? despesaColNum(r, idx, "previsto") : num(r[idx.previsto]),
+        realizado: kind === "despesa" ? despesaColNum(r, idx, "realizado") : num(r[idx.realizado]),
         pct: num(r[idx.pct]),
         situacao: String(r[idx.situacao] || ""),
         dataPagamento: serialToISO(kind === "despesa" ? (r[idx.dataPagamento] ?? r[6]) : r[idx.dataPagamento]),
@@ -1169,7 +1186,7 @@ function enrichOrcamentoFromDespesas() {
     const cat = d.categoria || "Outros";
     if (!totals[cat]) totals[cat] = { previsto: 0, realizado: 0 };
     totals[cat].previsto += despValor(d);
-    totals[cat].realizado += d.pago ? despValor(d) : 0;
+    totals[cat].realizado += despesaConsideradaPaga(d) ? despValor(d) : 0;
   });
   if (!Object.keys(totals).length) return;
   const seen = new Set(state.orcamento.map((o) => o.categoria));
@@ -1599,7 +1616,7 @@ function gastoPorClasse503020(partial) {
 }
 
 function despesasPagasTotal(list) {
-  return list.filter((d) => d.pago).reduce((a, x) => a + despValor(x), 0);
+  return list.filter((d) => despesaConsideradaPaga(d)).reduce((a, x) => a + despValor(x), 0);
 }
 
 function metrics() {
@@ -1613,7 +1630,7 @@ function metrics() {
   }
   const totalPeriodo = ds.reduce((a, x) => a + despValor(x), 0);
   const valorPago = despesasPagasTotal(ds);
-  const pagar = ds.filter((x) => !x.pago).reduce((a, x) => a + despValor(x), 0);
+  const pagar = ds.filter((x) => !despesaConsideradaPaga(x)).reduce((a, x) => a + despValor(x), 0);
   const previsto = state.painelFonte === "viagem" ? previstoViagem : totalPeriodo;
   const realizado = valorPago;
   const atrasadas = ds.filter((x) => String(x.status).toLowerCase().includes("atras")).length;
@@ -1628,12 +1645,12 @@ function metrics() {
     .reduce((a, x) => a + (x.limite || 0), 0);
   let recorrentesPagas = 0;
   for (const d of ds) {
-    if (!isRecorrenteSim(d.recorrente) || !d.pago) continue;
+    if (!isRecorrenteSim(d.recorrente) || !despesaConsideradaPaga(d)) continue;
     recorrentesPagas += despValor(d);
   }
   let recorrentesFuturos = 0;
   if (painelSomenteRecorrentesAtivo()) {
-    recorrentesFuturos = ds.filter((d) => !d.pago).reduce((a, d) => a + despValor(d), 0);
+    recorrentesFuturos = ds.filter((d) => !despesaConsideradaPaga(d)).reduce((a, d) => a + despValor(d), 0);
   } else {
     let recList = expenseRows(state.painelFonte);
     if (state.painelFonte === "viagem" && state.painelViagem) {
@@ -1641,7 +1658,7 @@ function metrics() {
       recList = recList.filter((d) => String(d.viagem || "").trim() === v);
     }
     for (const d of recList) {
-      if (!isRecorrenteSim(d.recorrente) || d.pago) continue;
+      if (!isRecorrenteSim(d.recorrente) || despesaConsideradaPaga(d)) continue;
       recorrentesFuturos += despValor(d);
     }
   }
@@ -1680,7 +1697,7 @@ function filteredDespesasBase(kind = "despesa") {
     const nk = normCat(state.catFilter);
     list = list.filter((d) => normCat(d.categoria) === nk);
   }
-  if (state.filtro === "pagar") list = list.filter((d) => !d.pago);
+  if (state.filtro === "pagar") list = list.filter((d) => !despesaConsideradaPaga(d));
   if (state.filtro === "atrasadas") list = list.filter((d) => String(d.status).toLowerCase().includes("atras"));
   if (listaSomenteRecorrentesAtivo(kind)) {
     list = list.filter((d) => isRecorrenteSim(d.recorrente));
@@ -1758,7 +1775,7 @@ function updateSearchHit() {
 }
 
 function despPgtoDate(d) {
-  if (!d.pago) return "";
+  if (!despesaConsideradaPaga(d)) return "";
   return d.dataPagamento?.slice(0, 10) || d.vencimento?.slice(0, 10) || "";
 }
 
