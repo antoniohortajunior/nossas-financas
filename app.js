@@ -1,4 +1,4 @@
-const APP_VERSION = "78";
+const APP_VERSION = "79";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -3175,6 +3175,7 @@ function render() {
 }
 
 function readFormFromDom() {
+  if (!state.sheetOpen) return;
   const $ = (id) => document.getElementById(id);
   if (!$("fDesc")) return;
   state.form.descricao = $("fDesc").value;
