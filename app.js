@@ -1,4 +1,4 @@
-const APP_VERSION = "90";
+const APP_VERSION = "92";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -97,8 +97,7 @@ function blankForm(kind = "despesa") {
     tipo: "Variável",
     vencimento: todayISO(),
     prioridade: "Média",
-    previsto: "",
-    realizado: "",
+    valor: "",
     dataPagamento: "",
     tipoPgto: "Crédito",
     conta: "Nubank",
@@ -270,6 +269,33 @@ function isRecorrenteSim(v) {
   return s === "sim" || s === "s" || s === "yes" || s === "true" || v === true;
 }
 
+/** Valor do lançamento (coluna Valor; legado Realizado e Previsto). */
+function parseDespesaValorFromRow(r, idx) {
+  const pick = (i) => (i != null && i >= 0 ? num(r[i]) : 0);
+  const v =
+    pick(idx?.valor) ||
+    pick(idx?.realizado) ||
+    pick(idx?.previsto) ||
+    pick(DESP_COL.realizado) ||
+    pick(DESP_COL.previsto);
+  return v;
+}
+
+function despValor(d) {
+  if (!d) return 0;
+  const v = num(d.valor);
+  if (v) return v;
+  return num(d.realizado) || num(d.previsto) || 0;
+}
+
+function formDespesaValor(f) {
+  return num(f?.valor ?? f?.realizado ?? f?.previsto ?? 0);
+}
+
+function fmtDespesaValorInput(d) {
+  return fmtMoneyInput(despValor(d));
+}
+
 /** Mesmo dia no mês seguinte (ex.: 31/01 → 28/02). */
 function addMonthsSameDayISO(iso) {
   const base = String(iso || "").slice(0, 10);
@@ -326,7 +352,11 @@ function cleanSheetStatus(raw) {
 
 /** Status da receita no app (evita exibir #ERROR! quando a fórmula da planilha quebra). */
 function receitaStatus(r) {
-  const hasLinha = String(r.descricao || r.categoria || "").trim() || num(r.previsto) || num(r.realizado);
+  const hasLinha =
+    String(r.descricao || r.categoria || "").trim() ||
+    num(r.previsto) ||
+    num(r.realizado) ||
+    despValor(r) > 0;
   if (!hasLinha) return "";
   if (receitaRecebida(r)) return "Recebido";
   const d = r.vencimento?.slice(0, 10) || "";
@@ -388,18 +418,19 @@ const DESP_COL = {
   prioridade: 7,
   status: 8,
   dias: 9,
-  previsto: 10,
-  realizado: 11,
-  pct: 12,
-  diferenca: 13,
-  situacao: 14,
-  tipoPgto: 16,
-  conta: 17,
-  recorrente: 18,
-  parcela: 19,
-  observacoes: 20,
-  dtLancamento: 21,
-  viagem: 22,
+  valor: 10,
+  previsto: null,
+  realizado: 10,
+  pct: 11,
+  diferenca: 12,
+  situacao: 13,
+  tipoPgto: 15,
+  conta: 16,
+  recorrente: 17,
+  parcela: 18,
+  observacoes: 19,
+  dtLancamento: 20,
+  viagem: 21,
 };
 
 const DATA_PAGAMENTO_HEADERS = new Set([
@@ -431,6 +462,11 @@ function isDtLancamentoHeader(k) {
 function despColIdx(idx, field) {
   if (field === "dataPagamento") return DESP_COL.dataPagamento;
   if (field === "viagem") return idx?.viagem != null ? idx.viagem : DESP_COL.viagem;
+  if (field === "valor") {
+    if (idx?.valor != null) return idx.valor;
+    return idx?.realizado ?? DESP_COL.realizado;
+  }
+  if (field === "previsto") return null;
   if (idx?.[field] != null) return idx[field];
   return DESP_COL[field] ?? null;
 }
@@ -441,15 +477,28 @@ function defaultDespIdx() {
   return idx;
 }
 
-/** Leitura de Gastos Viagem com intervalo A5:W (sem depender do cabeçalho na linha 4). */
-function parseGastosViagemFixed(values) {
-  const idx = defaultDespIdx();
+/** Índices da aba Gastos Viagem (mesma estrutura de Despesas + coluna Viagem). */
+function gastosViagemParseIdx(despIdx) {
+  const base = despIdx && Object.keys(despIdx).length ? despIdx : defaultDespIdx();
+  const idx = { ...base };
+  if (idx.valor == null && idx.realizado != null) idx.valor = idx.realizado;
+  if (idx.viagem == null) {
+    const legacy =
+      idx.previsto === 10 && (idx.realizado === 11 || idx.valor === 11);
+    idx.viagem = legacy ? 22 : DESP_COL.viagem;
+  }
+  return idx;
+}
+
+/** Leitura de Gastos Viagem com intervalo A5:W (usa cabeçalho já lido de Despesas). */
+function parseGastosViagemFixed(values, despIdx) {
+  const idx = gastosViagemParseIdx(despIdx);
   const rows = [];
   for (let i = 0; i < (values || []).length; i++) {
     const r = values[i] || [];
     if (!despesaRowHasData(r)) continue;
     const descricao = String(r[idx.descricao] ?? r[3] ?? "").trim();
-    const temValor = num(r[idx.previsto] ?? r[10]) || num(r[idx.realizado] ?? r[11]);
+    const temValor = parseDespesaValorFromRow(r, idx) > 0;
     if (!descricao && !temValor) continue;
     const compRaw = r[idx.competencia] ?? r[1] ?? "";
     rows.push({
@@ -463,17 +512,18 @@ function parseGastosViagemFixed(values) {
       vencimento: serialToISO(r[idx.vencimento] ?? r[5]),
       prioridade: String(r[idx.prioridade] ?? r[7] ?? ""),
       status: cleanSheetStatus(r[idx.status] ?? r[8]),
-      previsto: num(r[idx.previsto] ?? r[10]),
-      realizado: num(r[idx.realizado] ?? r[11]),
+      valor: parseDespesaValorFromRow(r, idx),
+      previsto: 0,
+      realizado: 0,
       pct: num(r[idx.pct]),
       situacao: String(r[idx.situacao] ?? ""),
       dataPagamento: serialToISO(r[idx.dataPagamento] ?? r[6]),
       dataRecebimento: "",
-      tipoPgto: String(r[idx.tipoPgto] ?? r[16] ?? ""),
-      dtLancamento: String(r[idx.dtLancamento] ?? r[21] ?? ""),
-      viagem: String(r[idx.viagem] ?? r[22] ?? "").trim(),
-      conta: String(r[idx.conta] ?? r[17] ?? ""),
-      recorrente: String(r[idx.recorrente] ?? r[18] ?? "Não"),
+      tipoPgto: String(r[idx.tipoPgto] ?? ""),
+      dtLancamento: String(r[idx.dtLancamento] ?? ""),
+      viagem: String(r[idx.viagem] ?? "").trim(),
+      conta: String(r[idx.conta] ?? ""),
+      recorrente: String(r[idx.recorrente] ?? "Não"),
       parcela: String(r[idx.parcela] ?? ""),
       observacoes: String(r[idx.observacoes] ?? r[20] ?? ""),
       classe: "",
@@ -517,6 +567,7 @@ function mapHeaders(row) {
     dias: ["dias"],
     previsto: ["previsto"],
     realizado: ["realizado"],
+    valor: ["valor", "realizado"],
     pct: ["%"],
     diferenca: ["diferença", "diferenca"],
     situacao: ["situação", "situacao"],
@@ -1002,6 +1053,7 @@ function parseTables(batch) {
       const hasDesc = joined.includes("descrição") || joined.includes("descricao");
       const hasComp = joined.includes("competência") || joined.includes("competencia");
       const hasPrev = joined.includes("previsto");
+      const hasValorHdr = joined.includes("valor") || joined.includes("realizado");
       const hasFonte = joined.includes("fonte");
       if (
         kind === "orcamento" &&
@@ -1015,7 +1067,7 @@ function parseTables(batch) {
         headerRow = i;
         break;
       }
-      if (kind === "despesa" && hasPago && (hasDesc || hasComp || hasPrev)) {
+      if (kind === "despesa" && hasPago && (hasDesc || hasComp || hasPrev || hasValorHdr)) {
         headerRow = i;
         break;
       }
@@ -1048,15 +1100,16 @@ function parseTables(batch) {
         vencimento: serialToISO(kind === "despesa" ? (r[idx.vencimento] ?? r[5]) : r[idx.vencimento]),
         prioridade: String(r[idx.prioridade] || ""),
         status: cleanSheetStatus(r[idx.status]),
-        previsto: num(kind === "despesa" ? (r[idx.previsto] ?? r[10]) : r[idx.previsto]),
-        realizado: num(kind === "despesa" ? (r[idx.realizado] ?? r[11]) : r[idx.realizado]),
+        valor: kind === "despesa" ? parseDespesaValorFromRow(r, idx) : 0,
+        previsto: kind === "despesa" ? 0 : num(r[idx.previsto]),
+        realizado: kind === "despesa" ? 0 : num(r[idx.realizado]),
         pct: num(r[idx.pct]),
         situacao: String(r[idx.situacao] || ""),
         dataPagamento: serialToISO(kind === "despesa" ? (r[idx.dataPagamento] ?? r[6]) : r[idx.dataPagamento]),
         dataRecebimento: serialToISO(r[idx.dataRecebimento]),
-        tipoPgto: String(r[idx.tipoPgto] ?? r[idx.formaPagamento] ?? r[16] ?? ""),
-        dtLancamento: String(r[idx.dtLancamento] ?? r[21] ?? ""),
-        viagem: String(r[idx.viagem] ?? r[22] ?? "").trim(),
+        tipoPgto: String(r[idx.tipoPgto] ?? r[idx.formaPagamento] ?? ""),
+        dtLancamento: String(r[idx.dtLancamento] ?? ""),
+        viagem: String(r[idx.viagem] ?? "").trim(),
         conta: String(r[idx.conta] || ""),
         recorrente: String(r[idx.recorrente] || "Não"),
         parcela: String(r[idx.parcela] || ""),
@@ -1073,7 +1126,7 @@ function parseTables(batch) {
   const d = parseSheet(byRange.Despesas || [], "despesa");
   const ak = parseSheet(byRange.Alasca || [], "despesa");
   const gvVals = byRange[GASTOS_VIAGEM_SHEET];
-  const gv = parseGastosViagemFixed(gvVals || []);
+  const gv = parseGastosViagemFixed(gvVals || [], d.idx);
   const viVals = byRange[VIAGENS_SHEET];
   const vi = parseViagensDataOnly(viVals || []);
   state._despMeta = d;
@@ -1115,7 +1168,7 @@ function enrichOrcamentoFromDespesas() {
     if (!inWorkMonth(d)) return;
     const cat = d.categoria || "Outros";
     if (!totals[cat]) totals[cat] = { previsto: 0, realizado: 0 };
-    totals[cat].previsto += d.previsto;
+    totals[cat].previsto += despValor(d);
     totals[cat].realizado += d.pago ? despValor(d) : 0;
   });
   if (!Object.keys(totals).length) return;
@@ -1542,7 +1595,7 @@ function gastoPorClasse503020(partial) {
   if (fromOrc > 0) return fromOrc;
   return monthDespesas()
     .filter((d) => d.pago && classeMatches(categoriaClasse(d.categoria), partial))
-    .reduce((a, x) => a + (num(x.realizado) || 0), 0);
+    .reduce((a, x) => a + despValor(x), 0);
 }
 
 function despesasPagasTotal(list) {
@@ -1551,15 +1604,18 @@ function despesasPagasTotal(list) {
 
 function metrics() {
   const ds = despesasPainelDataset();
-  let previsto = ds.reduce((a, x) => a + x.previsto, 0);
+  let previstoViagem = 0;
   if (state.painelFonte === "viagem" && state.painelViagem) {
     const v = state.viagens.find((x) => x.nome === state.painelViagem);
-    if (v?.previsto) previsto = v.previsto;
+    if (v?.previsto) previstoViagem = v.previsto;
   } else if (state.painelFonte === "viagem") {
-    previsto = state.viagens.reduce((a, x) => a + (x.previsto || 0), 0);
+    previstoViagem = state.viagens.reduce((a, x) => a + (x.previsto || 0), 0);
   }
-  const realizado = despesasPagasTotal(ds);
-  const pagar = ds.filter((x) => !x.pago).reduce((a, x) => a + x.previsto, 0);
+  const totalPeriodo = ds.reduce((a, x) => a + despValor(x), 0);
+  const valorPago = despesasPagasTotal(ds);
+  const pagar = ds.filter((x) => !x.pago).reduce((a, x) => a + despValor(x), 0);
+  const previsto = state.painelFonte === "viagem" ? previstoViagem : totalPeriodo;
+  const realizado = valorPago;
   const atrasadas = ds.filter((x) => String(x.status).toLowerCase().includes("atras")).length;
   const breve = ds.filter((x) => String(x.status).toLowerCase().includes("breve")).length;
   const limite = state.categorias
@@ -1573,11 +1629,11 @@ function metrics() {
   let recorrentesPagas = 0;
   for (const d of ds) {
     if (!isRecorrenteSim(d.recorrente) || !d.pago) continue;
-    recorrentesPagas += num(d.realizado) || num(d.previsto);
+    recorrentesPagas += despValor(d);
   }
   let recorrentesFuturos = 0;
   if (painelSomenteRecorrentesAtivo()) {
-    recorrentesFuturos = ds.filter((d) => !d.pago).reduce((a, d) => a + num(d.previsto), 0);
+    recorrentesFuturos = ds.filter((d) => !d.pago).reduce((a, d) => a + despValor(d), 0);
   } else {
     let recList = expenseRows(state.painelFonte);
     if (state.painelFonte === "viagem" && state.painelViagem) {
@@ -1586,14 +1642,16 @@ function metrics() {
     }
     for (const d of recList) {
       if (!isRecorrenteSim(d.recorrente) || d.pago) continue;
-      recorrentesFuturos += num(d.previsto);
+      recorrentesFuturos += despValor(d);
     }
   }
   return {
     previsto,
     realizado,
     pagar,
-    economia: previsto - realizado,
+    economia: pagar,
+    totalPeriodo,
+    valorPago,
     atrasadas,
     breve,
     uso: previsto ? realizado / previsto : 0,
@@ -1603,10 +1661,6 @@ function metrics() {
     recorrentesFuturos,
     painelFonte: state.painelFonte,
   };
-}
-
-function despValor(d) {
-  return num(d.pago ? d.realizado || d.previsto : d.previsto);
 }
 
 function filteredDespesasBase(kind = "despesa") {
@@ -1947,7 +2001,7 @@ function buildCashSaldoByDay() {
     const day = despPgtoDate(d);
     if (!day) return;
     touch(day);
-    deltas[day].despesas += num(d.realizado) || 0;
+    deltas[day].despesas += despValor(d);
   });
   state.receitas.forEach((r) => {
     if (!receitaRecebida(r)) return;
@@ -2900,7 +2954,7 @@ function categoriasGastoPainel() {
   const totals = {};
   despesasPainelDataset().forEach((d) => {
     const cat = String(d.categoria || "Outros").trim() || "Outros";
-    const v = d.pago ? num(d.realizado) || num(d.previsto) : num(d.previsto);
+    const v = despValor(d);
     totals[cat] = (totals[cat] || 0) + v;
   });
   const entries = Object.entries(totals)
@@ -2942,7 +2996,7 @@ function painelCategoriasPieHtml() {
     .join("");
   return `
     <div class="pie-card">
-      <p class="pie-hint">Pagas: realizado · em aberto: previsto · toque na categoria para ver os lançamentos</p>
+      <p class="pie-hint">Valor por categoria no período · toque para ver os lançamentos</p>
       <div class="pie-layout">
         <div class="pie-wrap">
           <div class="pie-chart" style="background:conic-gradient(${gradient})" role="img" aria-label="Gastos por categoria"></div>
@@ -2996,15 +3050,14 @@ function painelView(m) {
       <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b>${state.painelFonte === "viagem" && state.painelViagem ? ` · ${esc(state.painelViagem)}` : ""} · período selecionado</p>
       ${planilhaRefHint()}
       <div class="grid2">
-        <div class="kpi"><span>REALIZADO</span><b style="color:var(--rose)">${brl(m.realizado)}</b><small class="kpi-hint">só pagas</small></div>
-        <div class="kpi"><span>A PAGAR</span><b style="color:var(--violet)">${brl(m.pagar)}</b><small class="kpi-hint">previsto em aberto</small></div>
+        <div class="kpi"><span>VALOR</span><b style="color:var(--rose)">${brl(m.valorPago)}</b><small class="kpi-hint">só pagas</small></div>
+        <div class="kpi"><span>A PAGAR</span><b style="color:var(--violet)">${brl(m.pagar)}</b><small class="kpi-hint">em aberto</small></div>
         <div class="kpi"><span>RECORRENTES</span><b style="color:var(--teal)">${brl(m.recorrentesPagas)}</b><small class="kpi-hint">recorrentes já pagas</small></div>
         <div class="kpi"><span>RECORRENTES FUTUROS</span><b style="color:var(--amber)">${brl(m.recorrentesFuturos)}</b><small class="kpi-hint">recorrentes não pagas</small></div>
       </div>
       <div class="section">Resumo</div>
-      <div class="alert"><span class="dot" style="background:${m.realizado <= m.previsto ? "var(--emerald)" : "var(--rose)"}"></span> ${m.realizado <= m.previsto ? "Despesas pagas ainda dentro do previsto" : "Você já gastou mais do que o previsto no período"}</div>
+      <div class="alert"><span class="dot" style="background:var(--teal)"></span> Total no período: ${brl(m.totalPeriodo)} · Pagas: ${brl(m.valorPago)} · Em aberto: ${brl(m.pagar)}</div>
       <div class="alert"><span class="dot" style="background:${m.atrasadas ? "var(--rose)" : m.breve ? "var(--amber)" : "var(--emerald)"}"></span> ${m.atrasadas ? `${m.atrasadas} conta(s) atrasada(s)` : m.breve ? `${m.breve} conta(s) vencem em breve` : "Nenhuma conta atrasada no período"}</div>
-      <div class="alert"><span class="dot" style="background:${m.economia >= 0 ? "var(--emerald)" : "var(--rose)"}"></span> Economia vs. previsto: ${brl(m.economia)}</div>
       <div class="section">Gastos por categoria</div>
       ${painelCategoriasPieHtml()}
       ${state.error ? `<p class="error">${esc(state.error)}</p>` : ""}
@@ -3207,7 +3260,7 @@ function sheetView() {
             : ""
         }
         <div class="row2">
-          <div class="field"><label>Previsto</label><input id="fPrev" inputmode="decimal" value="${esc(f.previsto)}" placeholder="0,00" /></div>
+          <div class="field"><label>Valor</label><input id="fValor" inputmode="decimal" value="${esc(fmtDespesaValorInput(f))}" placeholder="0,00" /></div>
           <div class="field"><label>Vencimento</label><input id="fVenc" type="date" value="${esc(f.vencimento)}" /></div>
         </div>
         <div class="field">
@@ -3216,9 +3269,6 @@ function sheetView() {
           <small class="kpi-hint">Ao marcar como pago, vencimento e pagamento usam a mesma data</small>
         </div>
         <div class="toggle">Já paguei <div class="switch ${f.pago ? "on" : ""}" id="pagoSwitch"><i></i></div></div>
-        <div class="field ${f.pago ? "" : "hidden"}" id="realizadoField">
-          <label>Realizado</label><input id="fReal" inputmode="decimal" value="${esc(f.realizado)}" placeholder="0,00" />
-        </div>
         <div class="field">
           <label>Tipo de pgto</label>
           <select id="fTipoPgto">${options(L.pagamentos, f.tipoPgto)}</select>
@@ -3398,9 +3448,10 @@ function readFormFromDom() {
   const $ = (id) => document.getElementById(id);
   if (!$("fDesc")) return;
   state.form.descricao = $("fDesc").value;
-  state.form.previsto = $("fPrev").value;
+  if ($("fPrev")) state.form.previsto = $("fPrev").value;
+  if ($("fValor")) state.form.valor = $("fValor").value;
   state.form.vencimento = $("fVenc").value;
-  state.form.realizado = $("fReal") ? $("fReal").value : state.form.realizado;
+  if ($("fReal")) state.form.realizado = $("fReal").value;
   if ($("fFonte")) {
     state.form.fonte = $("fFonte").value;
     state.form.conta = $("fConta").value;
@@ -3479,8 +3530,7 @@ function openEdit(row, kind = "despesa") {
       tipo: d.tipo || "Variável",
       vencimento: d.vencimento || todayISO(),
       prioridade: d.prioridade || "Média",
-      previsto: fmtMoneyInput(d.previsto),
-      realizado: fmtMoneyInput(d.realizado),
+      valor: fmtDespesaValorInput(d),
       dataPagamento: d.dataPagamento || "",
       tipoPgto: d.tipoPgto || "Crédito",
       conta: d.conta || "Nubank",
@@ -3561,7 +3611,7 @@ async function saveSheet(opts = {}) {
         tipo: f.tipo,
         vencimento: f.vencimento,
         prioridade: f.prioridade,
-        previsto: f.previsto,
+        valor: formDespesaValor(f),
         tipoPgto: f.tipoPgto,
         conta: f.conta,
         parcela: f.parcela,
@@ -3668,8 +3718,9 @@ async function saveSheet(opts = {}) {
     isGastoViagem && f.vencimento?.length >= 7
       ? `${f.vencimento.slice(0, 7)}-01`
       : `${state.ano}-${String(state.mesNum).padStart(2, "0")}-01`;
-  const previsto = num(f.previsto);
-  const realizado = f.pago ? num(f.realizado || f.previsto) : num(f.realizado);
+  const receitaPrevisto = num(f.previsto);
+  const receitaRealizado = f.pago ? num(f.realizado || f.previsto) : num(f.realizado);
+  const despesaValor = formDespesaValor(f);
   const writes = isRec
     ? {
         pago: f.pago,
@@ -3677,8 +3728,8 @@ async function saveSheet(opts = {}) {
         categoria: f.fonte || f.categoria,
         descricao: f.descricao.trim() || f.fonte,
         vencimento: isoToBR(f.vencimento),
-        previsto,
-        realizado: f.pago ? realizado : realizado || "",
+        previsto: receitaPrevisto,
+        realizado: f.pago ? receitaRealizado : receitaRealizado || "",
         conta: f.conta,
         observacoes: f.observacoes,
       }
@@ -3690,8 +3741,7 @@ async function saveSheet(opts = {}) {
         tipo: f.tipo,
         vencimento: isoToBR(f.vencimento),
         prioridade: f.prioridade,
-        previsto,
-        realizado: f.pago ? realizado : realizado || "",
+        valor: despesaValor,
         conta: f.conta,
         recorrente: f.recorrente,
         parcela: f.parcela,
@@ -3803,9 +3853,8 @@ async function togglePago(row, ev, kind = "despesa") {
   const pagoCol =
     kind === "receita" ? d.idx.pago : despColIdx(d.idx, "pago");
   const data = [{ range: sheetRange(sheet, `${colLetter(pagoCol)}${row}`), values: [[next]] }];
-  if (next && !d.realizado && d.previsto) {
-    const realCol =
-      kind === "receita" ? d.idx.realizado : despColIdx(d.idx, "realizado");
+  if (next && kind === "receita" && !d.realizado && d.previsto) {
+    const realCol = d.idx.realizado;
     data.push({ range: sheetRange(sheet, `${colLetter(realCol)}${row}`), values: [[d.previsto]] });
   }
   if (kind === "despesa" || kind === "alasca" || kind === "gastoviagem") {
@@ -4000,7 +4049,6 @@ function doPagoSwitch() {
     }
   }
   state.form.pago = next;
-  if (state.form.pago && !state.form.realizado) state.form.realizado = state.form.previsto;
   if (
     state.form.pago &&
     (state.sheetKind === "despesa" || state.sheetKind === "alasca" || state.sheetKind === "gastoviagem")
