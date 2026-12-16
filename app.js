@@ -1,4 +1,4 @@
-const APP_VERSION = "87";
+const APP_VERSION = "88";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -71,6 +71,7 @@ const state = {
   alascaShowAll: false,
   despesasShowAll: false,
   gastosViagemShowAll: false,
+  somenteRecorrentes: false,
   recorrenteNextPrompt: null,
   form: blankForm(),
 };
@@ -1330,6 +1331,7 @@ function loadPainelPeriodFromStore() {
     if (o.painelAte) state.painelAte = o.painelAte;
     if (["alasca", "despesas", "viagem"].includes(o.painelFonte)) state.painelFonte = o.painelFonte;
     if (o.painelViagem) state.painelViagem = o.painelViagem;
+    if (typeof o.somenteRecorrentes === "boolean") state.somenteRecorrentes = o.somenteRecorrentes;
   } catch (_) {}
 }
 
@@ -1341,8 +1343,36 @@ function savePainelPeriodToStore() {
       painelAte: state.painelAte,
       painelFonte: state.painelFonte,
       painelViagem: state.painelViagem,
+      somenteRecorrentes: state.somenteRecorrentes,
     })
   );
+}
+
+function painelSomenteRecorrentesAtivo() {
+  return (
+    state.somenteRecorrentes &&
+    (state.painelFonte === "despesas" || state.painelFonte === "alasca")
+  );
+}
+
+function listaSomenteRecorrentesAtivo(kind) {
+  return state.somenteRecorrentes && (kind === "despesa" || kind === "alasca");
+}
+
+function despesasPainelDataset() {
+  let ds = despesasInPainelPeriod(state.painelFonte);
+  if (painelSomenteRecorrentesAtivo()) {
+    ds = ds.filter((d) => isRecorrenteSim(d.recorrente));
+  }
+  return ds;
+}
+
+function somenteRecorrentesFilterHtml() {
+  return `
+    <label class="recorrentes-filter check-toggle">
+      <span>Somente recorrentes</span>
+      <input type="checkbox" id="chkSomenteRecorrentes" ${state.somenteRecorrentes ? "checked" : ""} />
+    </label>`;
 }
 
 function syncPainelPeriodDefaults() {
@@ -1520,7 +1550,7 @@ function despesasPagasTotal(list) {
 }
 
 function metrics() {
-  const ds = despesasInPainelPeriod(state.painelFonte);
+  const ds = despesasPainelDataset();
   let previsto = ds.reduce((a, x) => a + x.previsto, 0);
   if (state.painelFonte === "viagem" && state.painelViagem) {
     const v = state.viagens.find((x) => x.nome === state.painelViagem);
@@ -1546,14 +1576,18 @@ function metrics() {
     recorrentesPagas += num(d.realizado) || num(d.previsto);
   }
   let recorrentesFuturos = 0;
-  let recList = expenseRows(state.painelFonte);
-  if (state.painelFonte === "viagem" && state.painelViagem) {
-    const v = state.painelViagem;
-    recList = recList.filter((d) => String(d.viagem || "").trim() === v);
-  }
-  for (const d of recList) {
-    if (!isRecorrenteSim(d.recorrente) || d.pago) continue;
-    recorrentesFuturos += num(d.previsto);
+  if (painelSomenteRecorrentesAtivo()) {
+    recorrentesFuturos = ds.filter((d) => !d.pago).reduce((a, d) => a + num(d.previsto), 0);
+  } else {
+    let recList = expenseRows(state.painelFonte);
+    if (state.painelFonte === "viagem" && state.painelViagem) {
+      const v = state.painelViagem;
+      recList = recList.filter((d) => String(d.viagem || "").trim() === v);
+    }
+    for (const d of recList) {
+      if (!isRecorrenteSim(d.recorrente) || d.pago) continue;
+      recorrentesFuturos += num(d.previsto);
+    }
   }
   return {
     previsto,
@@ -1594,6 +1628,9 @@ function filteredDespesasBase(kind = "despesa") {
   }
   if (state.filtro === "pagar") list = list.filter((d) => !d.pago);
   if (state.filtro === "atrasadas") list = list.filter((d) => String(d.status).toLowerCase().includes("atras"));
+  if (listaSomenteRecorrentesAtivo(kind)) {
+    list = list.filter((d) => isRecorrenteSim(d.recorrente));
+  }
   return list;
 }
 
@@ -2716,6 +2753,7 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
                 ? `<button type="button" class="chip ${state.gastosViagemShowAll ? "on" : ""}" data-gastos-viagem-todas-datas>Todas as datas</button>`
                 : ""
         }
+        ${kind === "despesa" || kind === "alasca" ? somenteRecorrentesFilterHtml() : ""}
         ${state.catFilter ? `<button type="button" class="chip chip-cat on" data-clear-cat>✕ ${esc(state.catFilter)}</button>` : ""}
       </div>
       ${list || `<div class="empty">${esc(emptyMsg)}</div>`}
@@ -2860,7 +2898,7 @@ const PIE_CAT_COLORS = [
 
 function categoriasGastoPainel() {
   const totals = {};
-  despesasInPainelPeriod(state.painelFonte).forEach((d) => {
+  despesasPainelDataset().forEach((d) => {
     const cat = String(d.categoria || "Outros").trim() || "Outros";
     const v = d.pago ? num(d.realizado) || num(d.previsto) : num(d.previsto);
     totals[cat] = (totals[cat] || 0) + v;
@@ -2955,6 +2993,11 @@ function painelView(m) {
         </label>
       </div>
       <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b>${state.painelFonte === "viagem" && state.painelViagem ? ` · ${esc(state.painelViagem)}` : ""} · período selecionado</p>
+      ${
+        state.painelFonte === "viagem"
+          ? ""
+          : `<div class="painel-rec-filter-row">${somenteRecorrentesFilterHtml()}</div>`
+      }
       ${planilhaRefHint()}
       <div class="grid2">
         <div class="kpi"><span>REALIZADO</span><b style="color:var(--rose)">${brl(m.realizado)}</b><small class="kpi-hint">só pagas</small></div>
@@ -4009,10 +4052,17 @@ function bindFormInputs() {
         render();
         return;
       }
-      if (e.target.id !== "painelViagemSel") return;
-      state.painelViagem = e.target.value || "";
-      savePainelPeriodToStore();
-      render();
+      if (e.target.id === "painelViagemSel") {
+        state.painelViagem = e.target.value || "";
+        savePainelPeriodToStore();
+        render();
+        return;
+      }
+      if (e.target.id === "chkSomenteRecorrentes") {
+        state.somenteRecorrentes = !!e.target.checked;
+        savePainelPeriodToStore();
+        render();
+      }
     },
     true
   );

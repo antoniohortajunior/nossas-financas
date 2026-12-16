@@ -420,7 +420,24 @@ body {
   font-family: inherit;
   font-size: 14px;
 }
-.chips { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.chips { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+.recorrentes-filter {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 8px;
+}
+.recorrentes-filter input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+.painel-rec-filter-row {
+  margin: 10px 0 4px;
+}
 .chip {
   font-size: 12px;
   padding: 6px 10px;
