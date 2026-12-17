@@ -1,4 +1,4 @@
-const APP_VERSION = "101";
+const APP_VERSION = "103";
 const GRUPO_TODOS = "todos";
 const GRUPO_DESPESAS = "despesas";
 const GRUPO_ALASCA = "alasca";
@@ -280,15 +280,22 @@ function isRecorrenteSim(v) {
   return s === "sim" || s === "s" || s === "yes" || s === "true" || v === true;
 }
 
-/** Valor do lançamento: Realizado, senão Valor, senão Previsto (planilha antiga). */
+/** Valor do lançamento: coluna Valor; legado Realizado/Previsto. */
 function parseDespesaValorFromRow(r, idx) {
   const pick = (i) => (i != null && i >= 0 ? num(r[i]) : 0);
-  const mapped = pick(idx?.realizado) || pick(idx?.valor) || pick(idx?.previsto);
-  if (mapped) return mapped;
-  if (idx?.realizado == null && idx?.valor == null && idx?.previsto == null) {
-    return pick(11) || pick(10);
-  }
-  return 0;
+  if (idx?.valor != null) return pick(idx.valor);
+  if (idx?.realizado != null) return pick(idx.realizado);
+  if (idx?.previsto != null) return pick(idx.previsto);
+  return pick(11) || pick(10);
+}
+
+/** Colunas onde gravar o valor (Valor + Realizado legado separado). */
+function despesaValorWriteColumnIndices(idx) {
+  const cols = new Set();
+  const cValor = despColIdx(idx, "valor");
+  if (cValor != null) cols.add(cValor);
+  if (idx?.realizado != null) cols.add(idx.realizado);
+  return [...cols];
 }
 
 function despValor(d) {
@@ -1680,6 +1687,43 @@ function hasRecurringLancamentoOnDate(kind, form, vencIso, excludeRow = null) {
     if (isoDatePrefix(d.vencimento) !== venc) return false;
     return sameRecurringLancamento(kind, form, d);
   });
+}
+
+function valoresDespesaIguais(va, vb) {
+  const a = num(va);
+  const b = num(vb);
+  if (a <= 0 || b <= 0) return false;
+  return Math.abs(a - b) < 0.01;
+}
+
+/** Outros lançamentos (todas as abas) com o mesmo valor; exclude: [{ kind, sheetRow }]. */
+function findLancamentosMesmoValor(valor, exclude = []) {
+  const skip = new Set(exclude.map((e) => `${e.kind}:${e.sheetRow}`));
+  const out = [];
+  for (const entry of allExpenseEntries()) {
+    const id = `${entry.kind}:${entry.d.sheetRow}`;
+    if (skip.has(id)) continue;
+    if (valoresDespesaIguais(despValor(entry.d), valor)) out.push(entry);
+  }
+  return out;
+}
+
+function avisoMesmoValorDespesa(f, kind, excludeRows) {
+  if (isRecorrenteSim(f.recorrente)) return "";
+  const valor = formDespesaValor(f);
+  if (valor <= 0) return "";
+  const dupes = findLancamentosMesmoValor(valor, excludeRows);
+  if (!dupes.length) return "";
+  const lim = 3;
+  const partes = dupes.slice(0, lim).map(({ d, kind: k }) => {
+    const venc = d.vencimento ? isoToBRShort(d.vencimento) : "";
+    const grp = expenseGrupoLabel(k, d);
+    const tit = String(d.descricao || "").trim() || "(sem descrição)";
+    return venc ? `${tit} · ${grp} · vence ${venc}` : `${tit} · ${grp}`;
+  });
+  let msg = ` Outro(s) com o mesmo valor (${brl(valor)}): ${partes.join("; ")}`;
+  if (dupes.length > lim) msg += `; +${dupes.length - lim}…`;
+  return msg;
 }
 
 /** Título do período: mês inteiro → "Novembro de 2026"; senão intervalo em dd/mm/aa. */
@@ -3962,8 +4006,20 @@ async function saveSheet(opts = {}) {
     writes.dataRecebimento = f.pago ? isoToBR(f.dataRecebimento || f.vencimento) : "";
   }
   const data = [];
+  const valorColsWritten = new Set();
   for (const [field, value] of Object.entries(writes)) {
     if (field === "viagem" && !isGastoViagem) continue;
+    if (!isRec && field === "valor") {
+      for (const col of despesaValorWriteColumnIndices(idx)) {
+        if (valorColsWritten.has(col)) continue;
+        valorColsWritten.add(col);
+        data.push({
+          range: sheetRange(sheet, `${colLetter(col)}${row}`),
+          values: [[value]],
+        });
+      }
+      continue;
+    }
     const col = isRec ? idx[field] : despColIdx(idx, field);
     if (col == null) continue;
     data.push({
@@ -3993,9 +4049,19 @@ async function saveSheet(opts = {}) {
       }
     }
     state.sheetOpen = false;
+    const savedRow = row;
+    const excludeDupes = [];
+    if (origRow && origKind) excludeDupes.push({ kind: origKind, sheetRow: origRow });
+    if (!kindChanged && savedRow && kind !== "receita") {
+      excludeDupes.push({ kind, sheetRow: savedRow });
+    }
+    const dupAviso =
+      !isRec && !isRecorrenteSim(f.recorrente)
+        ? avisoMesmoValorDespesa(f, kind, excludeDupes)
+        : "";
     state.editingRow = null;
     state._editOriginalKind = null;
-    showToast("Salvo. Status e % calculam na planilha.");
+    showToast(`Salvo.${dupAviso || " Status e % calculam na planilha."}`, dupAviso ? 5200 : 2400);
     await refresh();
     if (savedFormSnap) {
       const nextVenc = addMonthsSameDayISO(savedFormSnap.vencimento);
@@ -4190,13 +4256,13 @@ async function deleteExpense(row, kind = "despesa") {
   }
 }
 
-function showToast(msg) {
+function showToast(msg, ms = 2400) {
   state.toast = msg;
   render();
   setTimeout(() => {
     state.toast = "";
     render();
-  }, 2400);
+  }, ms);
 }
 
 function syncPainelPeriodFromDom() {
