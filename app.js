@@ -1,4 +1,7 @@
-const APP_VERSION = "98";
+const APP_VERSION = "99";
+const GRUPO_TODOS = "todos";
+const GRUPO_DESPESAS = "despesas";
+const GRUPO_ALASCA = "alasca";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -37,12 +40,13 @@ const state = {
   alaskaDespesas: [],
   viagens: [],
   gastosViagem: [],
-  painelViagem: "",
   receitas: [],
   categorias: [],
   painelDe: "",
   painelAte: "",
-  painelFonte: "despesas",
+  /** Filtro unificado Painel + lista Despesas: todos | despesas | alasca | viagem:Nome */
+  grupoFiltro: GRUPO_DESPESAS,
+  searchHitKind: null,
   orcamento: [],
   listas: { categorias: [], tipos: [], prioridades: [], pagamentos: [], contas: [] },
   query: "",
@@ -66,11 +70,9 @@ const state = {
   categoriaForm: { nome: "", limite: "", vinculo: "despesas" },
   viagemSheetOpen: false,
   viagemEditingRow: null,
-  viagemCadastroForm: { nome: "", inicio: "", fim: "", previsto: "" },
+  viagemCadastroForm: { nome: "", inicio: "", fim: "", previsto: "", ativa: true },
   viagemDeleteConfirm: null,
-  alascaShowAll: false,
   despesasShowAll: false,
-  gastosViagemShowAll: false,
   somenteRecorrentes: false,
   recorrenteNextPrompt: null,
   form: blankForm(),
@@ -105,6 +107,7 @@ function blankForm(kind = "despesa") {
     parcela: "",
     observacoes: "",
     viagem: "",
+    alocacaoGrupo: GRUPO_DESPESAS,
   };
 }
 
@@ -323,13 +326,188 @@ function normalizeExpenseKind(k) {
   return "despesa";
 }
 
-/** Aba da planilha ao gravar despesa (respeita Alasca / Gastos Viagem mesmo com sheet fechado). */
-function resolveExpenseKind(preferred) {
-  const k = normalizeExpenseKind(preferred ?? state.sheetKind);
-  if (k === "alasca" || k === "gastoviagem") return k;
-  if (state.tab === "alasca") return "alasca";
-  if (state.tab === "gastosviagem") return "gastoviagem";
+function grupoViagemKey(nome) {
+  return `viagem:${String(nome || "").trim()}`;
+}
+
+function viagemNomeFromGrupo(grupo) {
+  if (!String(grupo || "").startsWith("viagem:")) return "";
+  return grupo.slice(7);
+}
+
+function isGrupoViagem(grupo) {
+  return String(grupo || "").startsWith("viagem:");
+}
+
+function grupoAlocacaoToKind(grupo) {
+  if (grupo === GRUPO_ALASCA) return "alasca";
+  if (isGrupoViagem(grupo)) return "gastoviagem";
   return "despesa";
+}
+
+function kindToAlocacaoGrupo(kind, viagemNome = "") {
+  if (kind === "alasca") return GRUPO_ALASCA;
+  if (kind === "gastoviagem") {
+    const v = String(viagemNome || "").trim();
+    return v ? grupoViagemKey(v) : GRUPO_DESPESAS;
+  }
+  return GRUPO_DESPESAS;
+}
+
+function defaultAlocacaoFromFiltro() {
+  const g = state.grupoFiltro;
+  if (g === GRUPO_TODOS) return GRUPO_DESPESAS;
+  return g;
+}
+
+function isViagemAtiva(v) {
+  if (!v) return false;
+  if (v.ativa === false) return false;
+  const s = String(v.ativa ?? "sim").trim().toLowerCase();
+  if (s === "não" || s === "nao" || s === "n" || s === "false" || s === "0" || s === "no") return false;
+  return true;
+}
+
+function viagensAtivas() {
+  return state.viagens.filter(isViagemAtiva);
+}
+
+function expenseGrupoLabel(kind, d) {
+  if (kind === "alasca") return "Alasca";
+  if (kind === "gastoviagem") return String(d?.viagem || "").trim() || "Viagem";
+  return "Despesas";
+}
+
+function grupoFiltroLabel(grupo = state.grupoFiltro) {
+  if (grupo === GRUPO_TODOS) return "Todos";
+  if (grupo === GRUPO_ALASCA) return "Alasca";
+  if (grupo === GRUPO_DESPESAS) return "Despesas";
+  if (isGrupoViagem(grupo)) return viagemNomeFromGrupo(grupo) || "Viagem";
+  return "Despesas";
+}
+
+function matchesGrupoFiltro(kind, d, grupo = state.grupoFiltro) {
+  if (grupo === GRUPO_TODOS) return true;
+  if (grupo === GRUPO_DESPESAS) return kind === "despesa";
+  if (grupo === GRUPO_ALASCA) return kind === "alasca";
+  if (isGrupoViagem(grupo)) {
+    const nome = viagemNomeFromGrupo(grupo);
+    return kind === "gastoviagem" && String(d.viagem || "").trim() === nome;
+  }
+  return kind === "despesa";
+}
+
+function allExpenseEntries() {
+  const out = [];
+  for (const d of state.despesas) out.push({ d, kind: "despesa" });
+  for (const d of state.alaskaDespesas) out.push({ d, kind: "alasca" });
+  for (const d of state.gastosViagem) out.push({ d, kind: "gastoviagem" });
+  return out;
+}
+
+function expenseInUnifiedListPeriod(d, kind) {
+  if (state.despesasShowAll) return true;
+  if (kind === "gastoviagem") return gastoDentroIntervaloViagem(d) || expenseInPainelPeriodForList(d);
+  return expenseInPainelPeriodForList(d);
+}
+
+function filteredUnifiedExpenseEntries() {
+  let list = allExpenseEntries().filter(({ d, kind }) => {
+    if (!matchesGrupoFiltro(kind, d)) return false;
+    return expenseInUnifiedListPeriod(d, kind);
+  });
+  if (state.catFilter) {
+    const nk = normCat(state.catFilter);
+    list = list.filter(({ d }) => normCat(d.categoria) === nk);
+  }
+  if (state.filtro === "pagar") list = list.filter(({ d }) => !despesaConsideradaPaga(d));
+  if (state.filtro === "atrasadas") list = list.filter(({ d }) => String(d.status).toLowerCase().includes("atras"));
+  if (state.somenteRecorrentes) list = list.filter(({ d }) => isRecorrenteSim(d.recorrente));
+  const q = state.query.trim();
+  if (q && !isValueQuery(q) && !parseQueryDate(q)) {
+    const ql = q.toLowerCase();
+    list = list.filter(
+      ({ d, kind }) =>
+        String(d.descricao).toLowerCase().includes(ql) ||
+        String(d.categoria).toLowerCase().includes(ql) ||
+        String(d.viagem || "").toLowerCase().includes(ql) ||
+        expenseGrupoLabel(kind, d).toLowerCase().includes(ql)
+    );
+  }
+  return list;
+}
+
+function sortedUnifiedExpenseEntries() {
+  let list = filteredUnifiedExpenseEntries();
+  const q = state.query.trim();
+  if (q && (isValueQuery(q) || parseQueryDate(q))) {
+    // sort applied below on d objects only
+  }
+  const sortMode = state.despSort || "vencimento";
+  const byD = (a, b, cmp) => {
+    const c = cmp(a.d, b.d);
+    return c !== 0 ? c : a.d.sheetRow - b.d.sheetRow;
+  };
+  if (sortMode === "valor") {
+    list.sort((a, b) => byD(a, b, (x, y) => despValor(x) - despValor(y)));
+  } else if (sortMode === "pgto") {
+    list.sort((a, b) => byD(a, b, (x, y) => compareDataValorDesc(despPgtoDate(x), despPgtoDate(y), x, y)));
+  } else if (sortMode === "lancto") {
+    list.sort((a, b) => byD(a, b, (x, y) => compareDataValorDesc(despDtLancamentoSortKey(x), despDtLancamentoSortKey(y), x, y)));
+  } else if (sortMode === "descricao") {
+    list.sort((a, b) =>
+      byD(a, b, (x, y) =>
+        String(x.descricao || "").localeCompare(String(y.descricao || ""), "pt-BR", { sensitivity: "base" })
+      )
+    );
+  } else {
+    list.sort((a, b) =>
+      byD(a, b, (x, y) =>
+        compareDataValorDesc(x.vencimento?.slice(0, 10) || "", y.vencimento?.slice(0, 10) || "", x, y)
+      )
+    );
+  }
+  return list;
+}
+
+function grupoFiltroSelectHtml(selectId, selected, opts = {}) {
+  const { forAlocacao = false, extraTripNome = "" } = opts;
+  let html = forAlocacao ? "" : `<option value="${GRUPO_TODOS}" ${selected === GRUPO_TODOS ? "selected" : ""}>Todos</option>`;
+  html += `<option value="${GRUPO_DESPESAS}" ${selected === GRUPO_DESPESAS ? "selected" : ""}>Despesas</option>`;
+  html += `<option value="${GRUPO_ALASCA}" ${selected === GRUPO_ALASCA ? "selected" : ""}>Alasca</option>`;
+  const seen = new Set();
+  for (const v of state.viagens) {
+    if (!forAlocacao && !isViagemAtiva(v)) continue;
+    if (forAlocacao && !isViagemAtiva(v)) continue;
+    const key = grupoViagemKey(v.nome);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    html += `<option value="${esc(key)}" ${selected === key ? "selected" : ""}>${esc(v.nome)}</option>`;
+  }
+  if (forAlocacao && extraTripNome) {
+    const key = grupoViagemKey(extraTripNome);
+    if (!seen.has(key) && !isViagemAtiva(viagemByNome(extraTripNome))) {
+      html += `<option value="${esc(key)}" ${selected === key ? "selected" : ""}>${esc(extraTripNome)} (inativa)</option>`;
+    }
+  }
+  return `<select id="${selectId}" class="grupo-filtro-select">${html}</select>`;
+}
+
+function listaGrupoFiltroToolbarHtml() {
+  return `
+    <div class="lista-grupo-toolbar">
+      <label class="grupo-filtro-field"><span>Grupo</span>${grupoFiltroSelectHtml("listaGrupoFiltro", state.grupoFiltro)}</label>
+      ${somenteRecorrentesFilterHtml()}
+    </div>`;
+}
+
+/** Aba da planilha ao gravar (alocação no formulário). */
+function resolveExpenseKind(preferred) {
+  const fromForm = state.form?.alocacaoGrupo;
+  if (fromForm && state.sheetOpen && state.sheetKind !== "receita") {
+    return grupoAlocacaoToKind(fromForm);
+  }
+  return normalizeExpenseKind(preferred ?? state.sheetKind);
 }
 
 function receitaRecebida(r) {
@@ -564,6 +742,11 @@ function parseViagensDataOnly(values) {
     const r = values[i] || [];
     const nome = String(r[0] || "").trim();
     if (!nome) continue;
+    const ativaRaw = r[5];
+    const ativa =
+      ativaRaw == null || String(ativaRaw).trim() === ""
+        ? true
+        : !["não", "nao", "n", "false", "0", "no"].includes(String(ativaRaw).trim().toLowerCase());
     rows.push({
       sheetRow: DESP_DATA_START + i,
       nome,
@@ -571,6 +754,7 @@ function parseViagensDataOnly(values) {
       fim: serialToISO(r[2]),
       previsto: num(r[3]),
       realizado: num(r[4]),
+      ativa,
     });
   }
   return { headerRow: 3, rows };
@@ -1287,7 +1471,7 @@ async function refresh() {
     } catch (_) {}
     try {
       const viagemBatch = await batchGetRanges([
-        sheetRange(VIAGENS_SHEET, `A${DESP_DATA_START}:E120`),
+        sheetRange(VIAGENS_SHEET, `A${DESP_DATA_START}:F120`),
         sheetRange(GASTOS_VIAGEM_SHEET, `A${DESP_DATA_START}:W1500`),
       ]);
       data.valueRanges = data.valueRanges.concat(viagemBatch.valueRanges);
@@ -1301,10 +1485,7 @@ async function refresh() {
     state.fluxoFromSheet = false;
     state.ultimaConsolidacao = null;
     const monthCount = monthDespesas().length;
-    if (
-      (state.tab === "alasca" || state.painelFonte === "alasca") &&
-      !state._alaskaMeta
-    ) {
+    if (state.grupoFiltro === GRUPO_ALASCA && !state._alaskaMeta) {
       state.hint =
         "Crie a aba Alasca na planilha (Finanças → Configurar → Criar aba Alasca) ou importe o modelo novo.";
     } else if (!state.despesas.length) {
@@ -1362,12 +1543,7 @@ function gastoDentroIntervaloViagem(d) {
 }
 
 function gastosViagemInListPeriod() {
-  let list = state.gastosViagem.filter(gastoDentroIntervaloViagem);
-  if (state.painelViagem) {
-    const v = state.painelViagem;
-    list = list.filter((d) => String(d.viagem || "").trim() === v);
-  }
-  return list;
+  return state.gastosViagem.filter(gastoDentroIntervaloViagem);
 }
 
 function viagemTripOverlapsPainel(viagemNome) {
@@ -1406,8 +1582,6 @@ function loadPainelPeriodFromStore() {
     const o = JSON.parse(raw);
     if (o.painelDe) state.painelDe = o.painelDe;
     if (o.painelAte) state.painelAte = o.painelAte;
-    if (["alasca", "despesas", "viagem"].includes(o.painelFonte)) state.painelFonte = o.painelFonte;
-    if (o.painelViagem) state.painelViagem = o.painelViagem;
     if (typeof o.somenteRecorrentes === "boolean") state.somenteRecorrentes = o.somenteRecorrentes;
   } catch (_) {}
 }
@@ -1418,26 +1592,17 @@ function savePainelPeriodToStore() {
     JSON.stringify({
       painelDe: state.painelDe,
       painelAte: state.painelAte,
-      painelFonte: state.painelFonte,
-      painelViagem: state.painelViagem,
       somenteRecorrentes: state.somenteRecorrentes,
     })
   );
 }
 
 function painelSomenteRecorrentesAtivo() {
-  return (
-    state.somenteRecorrentes &&
-    (state.painelFonte === "despesas" || state.painelFonte === "alasca")
-  );
-}
-
-function listaSomenteRecorrentesAtivo(kind) {
-  return state.somenteRecorrentes && (kind === "despesa" || kind === "alasca");
+  return state.somenteRecorrentes && !isGrupoViagem(state.grupoFiltro);
 }
 
 function despesasPainelDataset() {
-  let ds = despesasInPainelPeriod(state.painelFonte);
+  let ds = despesasInPainelPeriod(state.grupoFiltro);
   if (painelSomenteRecorrentesAtivo()) {
     ds = ds.filter((d) => isRecorrenteSim(d.recorrente));
   }
@@ -1555,14 +1720,23 @@ function alascaInListPeriod() {
   return state.alaskaDespesas.filter(expenseInPainelPeriodForList);
 }
 
-function despesasInPainelPeriod(kind = state.painelFonte) {
-  const inPeriod = kind === "viagem" ? gastoViagemInPainelPeriod : expenseInPainelPeriod;
-  let list = expenseRows(kind).filter(inPeriod);
-  if (kind === "viagem" && state.painelViagem) {
-    const v = state.painelViagem;
-    list = list.filter((d) => String(d.viagem || "").trim() === v);
+function despesasInPainelPeriod(grupo = state.grupoFiltro) {
+  if (grupo === GRUPO_TODOS) {
+    const out = [];
+    out.push(...state.despesas.filter(expenseInPainelPeriod));
+    out.push(...state.alaskaDespesas.filter(expenseInPainelPeriod));
+    out.push(...state.gastosViagem.filter(gastoViagemInPainelPeriod));
+    return out;
   }
-  return list;
+  if (grupo === GRUPO_DESPESAS) return state.despesas.filter(expenseInPainelPeriod);
+  if (grupo === GRUPO_ALASCA) return state.alaskaDespesas.filter(expenseInPainelPeriod);
+  if (isGrupoViagem(grupo)) {
+    const nome = viagemNomeFromGrupo(grupo);
+    return state.gastosViagem.filter(
+      (d) => gastoViagemInPainelPeriod(d) && String(d.viagem || "").trim() === nome
+    );
+  }
+  return state.despesas.filter(expenseInPainelPeriod);
 }
 
 function monthReceitas() {
@@ -1629,25 +1803,23 @@ function despesasPagasTotal(list) {
 function metrics() {
   const ds = despesasPainelDataset();
   let previstoViagem = 0;
-  if (state.painelFonte === "viagem" && state.painelViagem) {
-    const v = state.viagens.find((x) => x.nome === state.painelViagem);
+  if (isGrupoViagem(state.grupoFiltro)) {
+    const nome = viagemNomeFromGrupo(state.grupoFiltro);
+    const v = state.viagens.find((x) => x.nome === nome);
     if (v?.previsto) previstoViagem = v.previsto;
-  } else if (state.painelFonte === "viagem") {
-    previstoViagem = state.viagens.reduce((a, x) => a + (x.previsto || 0), 0);
   }
   const totalPeriodo = ds.reduce((a, x) => a + despValor(x), 0);
   const valorPago = despesasPagasTotal(ds);
   const pagar = ds.filter((x) => !despesaConsideradaPaga(x)).reduce((a, x) => a + despValor(x), 0);
-  const previsto = state.painelFonte === "viagem" ? previstoViagem : totalPeriodo;
+  const previsto = isGrupoViagem(state.grupoFiltro) ? previstoViagem || totalPeriodo : totalPeriodo;
   const realizado = valorPago;
   const atrasadas = ds.filter((x) => String(x.status).toLowerCase().includes("atras")).length;
   const breve = ds.filter((x) => String(x.status).toLowerCase().includes("breve")).length;
   const limite = state.categorias
     .filter((x) => {
-      if (state.painelFonte === "viagem") return false;
-      return (
-        normalizeCatVinculo(x.vinculo) === (state.painelFonte === "alasca" ? "alasca" : "despesas")
-      );
+      if (isGrupoViagem(state.grupoFiltro)) return false;
+      if (state.grupoFiltro === GRUPO_TODOS) return true;
+      return normalizeCatVinculo(x.vinculo) === (state.grupoFiltro === GRUPO_ALASCA ? "alasca" : "despesas");
     })
     .reduce((a, x) => a + (x.limite || 0), 0);
   let recorrentesPagas = 0;
@@ -1659,11 +1831,7 @@ function metrics() {
   if (painelSomenteRecorrentesAtivo()) {
     recorrentesFuturos = ds.filter((d) => !despesaConsideradaPaga(d)).reduce((a, d) => a + despValor(d), 0);
   } else {
-    let recList = expenseRows(state.painelFonte);
-    if (state.painelFonte === "viagem" && state.painelViagem) {
-      const v = state.painelViagem;
-      recList = recList.filter((d) => String(d.viagem || "").trim() === v);
-    }
+    let recList = despesasInPainelPeriod(state.grupoFiltro);
     for (const d of recList) {
       if (!isRecorrenteSim(d.recorrente) || despesaConsideradaPaga(d)) continue;
       recorrentesFuturos += despValor(d);
@@ -1683,18 +1851,18 @@ function metrics() {
     usoLimite: limite ? realizado / limite : 0,
     recorrentesPagas,
     recorrentesFuturos,
-    painelFonte: state.painelFonte,
+    grupoFiltro: state.grupoFiltro,
   };
 }
 
 function filteredDespesasBase(kind = "despesa") {
   let list =
     kind === "alasca"
-      ? state.alascaShowAll
+      ? state.despesasShowAll
         ? state.alaskaDespesas.slice()
         : alascaInListPeriod()
       : kind === "gastoviagem"
-        ? state.gastosViagemShowAll
+        ? state.despesasShowAll
           ? state.gastosViagem.slice()
           : gastosViagemInListPeriod()
         : state.despesasShowAll
@@ -1706,7 +1874,7 @@ function filteredDespesasBase(kind = "despesa") {
   }
   if (state.filtro === "pagar") list = list.filter((d) => !despesaConsideradaPaga(d));
   if (state.filtro === "atrasadas") list = list.filter((d) => String(d.status).toLowerCase().includes("atras"));
-  if (listaSomenteRecorrentesAtivo(kind)) {
+  if (state.somenteRecorrentes && (kind === "despesa" || kind === "alasca")) {
     list = list.filter((d) => isRecorrenteSim(d.recorrente));
   }
   return list;
@@ -1764,21 +1932,25 @@ function findSearchHitRow(list, q) {
   return textBest?.sheetRow ?? null;
 }
 
-function expenseKindForTab(tab = state.tab) {
-  if (tab === "alasca") return "alasca";
-  if (tab === "gastosviagem") return "gastoviagem";
-  if (tab === "despesas") return "despesa";
-  return null;
+function findSearchHitEntry(entries, q) {
+  const list = entries.map((x) => x.d);
+  const row = findSearchHitRow(list, q);
+  if (row == null) return null;
+  const matches = entries.filter((x) => x.d.sheetRow === row);
+  return matches[0] || null;
 }
 
 function updateSearchHit() {
   const q = state.query.trim();
-  const kind = expenseKindForTab();
-  if (!kind || !q) {
+  if (state.tab !== "despesas" || !q) {
     state.searchHitRow = null;
+    state.searchHitKind = null;
     return;
   }
-  state.searchHitRow = findSearchHitRow(filteredDespesasBase(kind), q);
+  const entries = filteredUnifiedExpenseEntries();
+  const hit = findSearchHitEntry(entries, q);
+  state.searchHitRow = hit?.d?.sheetRow ?? null;
+  state.searchHitKind = hit?.kind ?? null;
 }
 
 function despPgtoDate(d) {
@@ -2211,14 +2383,18 @@ function formatDtLancamentoDisplay(raw) {
   return `${Number(m[3])}/${Number(m[2])}/${m[1]} ${m[4]}:${m[5]}`;
 }
 
-/** Linha secundária do card na lista (sem data/hora de lançamento em Despesas/Alasca). */
-function despListSubline(d, kind) {
+/** Linha secundária do card na lista (sem data/hora de lançamento; rótulo de grupo). */
+function despListSubline(d, kind, opts = {}) {
   let line = despSubline(d, kind);
   if (kind === "despesa" || kind === "alasca") {
     const lan = formatDtLancamentoDisplay(d.dtLancamento);
     if (lan && line.startsWith(lan + " · ")) line = line.slice(lan.length + 3);
     else if (lan && line === lan) line = esc(d.categoria || d.viagem || "");
     else line = line.replace(/^\d{1,2}\/\d{1,2}\/\d{4}\s+\d{1,2}:\d{2}\s*·\s*/, "");
+  }
+  if (opts.showGrupo) {
+    const gl = expenseGrupoLabel(kind, d);
+    line = `<span class="grupo-tag">${esc(gl)}</span> · ${line}`;
   }
   return line;
 }
@@ -2426,14 +2602,10 @@ function bottomDock() {
         <button type="button" class="tab ${state.tab === "categorias" ? "on" : ""}" data-tab="categorias">
           <span class="dock-ico" aria-hidden="true">▦</span><span class="dock-lbl">Categ.</span>
         </button>
-        <button type="button" class="tab ${state.tab === "alasca" ? "on" : ""}" data-tab="alasca">
-          <span class="dock-ico" aria-hidden="true">⌂</span><span class="dock-lbl">Alasca</span>
+        <button type="button" class="tab ${state.tab === "viagens" ? "on" : ""}" data-tab="viagens">
+          <span class="dock-ico" aria-hidden="true">✈</span><span class="dock-lbl">Viagens</span>
         </button>
       </nav>
-      <div class="dock-travel">
-        <button type="button" class="travel-btn ${state.tab === "viagens" ? "on" : ""}" data-tab="viagens">Nossas viagens</button>
-        <button type="button" class="travel-btn ${state.tab === "gastosviagem" ? "on" : ""}" data-tab="gastosviagem">Gastos na viagem</button>
-      </div>
     </footer>`;
 }
 
@@ -2502,6 +2674,7 @@ function openViagemEdit(sheetRow) {
     inicio: v.inicio || "",
     fim: v.fim || "",
     previsto: fmtMoneyInput(v.previsto),
+    ativa: isViagemAtiva(v),
   };
   state.viagemSheetOpen = true;
   render();
@@ -2509,7 +2682,7 @@ function openViagemEdit(sheetRow) {
 
 function openNewViagem() {
   state.viagemEditingRow = null;
-  state.viagemCadastroForm = { nome: "", inicio: todayISO(), fim: todayISO(), previsto: "" };
+  state.viagemCadastroForm = { nome: "", inicio: todayISO(), fim: todayISO(), previsto: "", ativa: true };
   state.viagemDeleteConfirm = null;
   state.viagemSheetOpen = true;
   render();
@@ -2563,6 +2736,7 @@ async function deleteViagemRow(row) {
 }
 
 async function saveViagemCadastro() {
+  syncViagemFormFromDom();
   const nome = String(state.viagemCadastroForm.nome || "").trim();
   if (!nome) {
     showToast("Informe o nome da viagem.");
@@ -2589,6 +2763,10 @@ async function saveViagemCadastro() {
           { range: sheetRange(VIAGENS_SHEET, `B${row}`), values: [[isoToBR(state.viagemCadastroForm.inicio)]] },
           { range: sheetRange(VIAGENS_SHEET, `C${row}`), values: [[isoToBR(state.viagemCadastroForm.fim)]] },
           { range: sheetRange(VIAGENS_SHEET, `D${row}`), values: [[prev]] },
+          {
+            range: sheetRange(VIAGENS_SHEET, `F${row}`),
+            values: [[state.viagemCadastroForm.ativa !== false ? "Sim" : "Não"]],
+          },
         ],
       }),
     });
@@ -2694,58 +2872,6 @@ function categoriaSheetView() {
     </div>`;
 }
 
-function alascaView() {
-  syncPainelPeriodForListTabs();
-  const total = state.alaskaDespesas.length;
-  let sub;
-  let emptyMsg;
-  if (state.alascaShowAll) {
-    sub = `Motorhome · Todas as datas · ${total} na planilha`;
-    emptyMsg = "Nenhum lançamento do Alasca na planilha. Toque no + para lançar.";
-  } else {
-    const n = alascaInListPeriod().length;
-    sub = `Motorhome · ${painelPeriodTitleLabel()} · ${n} no período (${total} na planilha)`;
-    emptyMsg =
-      "Nenhum lançamento do Alasca neste período. Ajuste as datas no Painel ou toque em Todas as datas.";
-  }
-  return expenseTabView({
-    kind: "alasca",
-    subtitle: sub,
-    title: "Alasca",
-    fabId: "fabAlaska",
-    scrollId: "alaskaScroll",
-    emptyMsg,
-  });
-}
-
-function gastosViagemView() {
-  const total = state.gastosViagem.length;
-  let sub;
-  let emptyMsg;
-  if (state.gastosViagemShowAll) {
-    sub = `Todas as datas · ${total} na planilha`;
-    emptyMsg = "Nenhum gasto de viagem na planilha. Cadastre uma viagem e toque no +.";
-  } else {
-    const n = gastosViagemInListPeriod().length;
-    const trip = state.painelViagem ? viagemByNome(state.painelViagem) : null;
-    if (trip?.inicio && trip?.fim) {
-      sub = `${trip.nome} · ${isoToBRShort(trip.inicio)} a ${isoToBRShort(trip.fim)} · ${n} no período da viagem (${total} na planilha)`;
-    } else {
-      sub = `Datas de cada viagem cadastrada · ${n} no período (${total} na planilha)`;
-    }
-    emptyMsg =
-      "Nenhum gasto dentro do período da viagem. Confira datas em Minhas Viagens ou toque em Todas as datas.";
-  }
-  return expenseTabView({
-    kind: "gastoviagem",
-    subtitle: sub,
-    title: "Gastos na viagem",
-    fabId: "fabGastoViagem",
-    scrollId: "gastosViagemScroll",
-    emptyMsg,
-  });
-}
-
 function minhasViagensView() {
   const rows = state.viagens
     .slice()
@@ -2754,7 +2880,7 @@ function minhasViagensView() {
       (v) => `
       <button type="button" class="cat-item" data-viagem-row="${v.sheetRow}">
         <span>
-          <b>${esc(v.nome)}</b>
+          <b>${esc(v.nome)}${isViagemAtiva(v) ? "" : " <small>(inativa)</small>"}</b>
           <small>${isoToBRShort(v.inicio) || "—"} a ${isoToBRShort(v.fim) || "—"} · previsto ${brl(v.previsto)}</small>
         </span>
         <span class="cat-amt">${brl(v.realizado)}</span>
@@ -2765,10 +2891,10 @@ function minhasViagensView() {
     <div class="scroll">
       <div class="hello">Cadastro de viagens</div>
       <div class="title-row">
-        <div class="title">Minhas Viagens</div>
+        <div class="title">Viagens</div>
         <button type="button" class="linkish" data-refresh>${state.loading ? "…" : "Atualizar"}</button>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:6px">Defina nome, período e gasto previsto. Os lançamentos ficam em Gastos na Viagem.</p>
+      <p class="muted" style="font-size:12px;margin-top:6px">Marque <b>Ativa</b> para a viagem aparecer na aba Despesas. Lançamentos são alocados pelo grupo no editar.</p>
       <button type="button" class="save" id="btnNovaViagem" style="margin-top:14px">Nova viagem</button>
       ${rows || `<div class="empty" style="margin-top:16px">Nenhuma viagem cadastrada.</div>`}
     </div>`;
@@ -2807,22 +2933,26 @@ function viagemCadastroSheetView() {
           <div class="field"><label>Data final</label><input id="fViagemFim" type="date" value="${esc(f.fim)}" /></div>
         </div>
         <div class="field"><label>Gasto total previsto (R$)</label><input id="fViagemPrev" inputmode="decimal" value="${esc(f.previsto)}" placeholder="0,00" /></div>
+        <label class="toggle check-toggle">
+          <span>Ativa (aparece em Despesas)</span>
+          <input type="checkbox" id="fViagemAtiva" ${f.ativa !== false ? "checked" : ""} />
+        </label>
       </div>
       <button type="button" class="save" id="saveViagemBtn">${state.loading ? "Salvando…" : "Salvar na planilha"}</button>
       ${deleteOverlay}
     </div>`;
 }
 
-function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
+function unifiedDespesasListView({ subtitle, title, fabId, scrollId, emptyMsg }) {
   const hit = state.searchHitRow;
-  const sorted =
-    kind === "alasca" ? sortedAlaska() : kind === "gastoviagem" ? sortedGastosViagem() : sortedDespesas();
+  const hitKind = state.searchHitKind;
+  const sorted = sortedUnifiedExpenseEntries();
   const list = sorted
     .map(
-      (d) => `
-      <div class="item${d.sheetRow === hit ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
+      ({ d, kind }) => `
+      <div class="item${d.sheetRow === hit && kind === hitKind ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
         <span class="check ${d.pago ? "yes" : ""}" data-toggle-kind="${kind}" data-toggle-row="${d.sheetRow}">${d.pago ? "✓" : ""}</span>
-        <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despListSubline(d, kind)}</small></span>
+        <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despListSubline(d, kind, { showGrupo: true })}</small></span>
         <span class="right"><b>${brl(despValor(d))}</b><span class="pill ${pillClass(despesaStatusLabel(d))}">${esc(despesaStatusLabel(d))}</span></span>
       </div>`
     )
@@ -2842,24 +2972,11 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
         </div>
       </div>
       <input class="search" id="q" placeholder="Buscar descrição (Enter destaca) · valor ou data dd/mm/aa" value="${esc(state.query)}" />
+      ${listaGrupoFiltroToolbarHtml()}
       <div class="chips">
         <button type="button" class="chip ${state.filtro === "todas" ? "on" : ""}" data-filtro="todas">Todas</button>
         <button type="button" class="chip ${state.filtro === "pagar" ? "on" : ""}" data-filtro="pagar">A pagar</button>
-        ${
-          kind === "despesa" || kind === "alasca"
-            ? ""
-            : `<button type="button" class="chip ${state.filtro === "atrasadas" ? "on" : ""}" data-filtro="atrasadas">Atrasadas</button>`
-        }
-        ${
-          kind === "alasca"
-            ? `<button type="button" class="chip ${state.alascaShowAll ? "on" : ""}" data-alasca-todas-datas>Todas as datas</button>`
-            : kind === "despesa"
-              ? `<button type="button" class="chip ${state.despesasShowAll ? "on" : ""}" data-despesas-todas-datas>Todas as datas</button>`
-              : kind === "gastoviagem"
-                ? `<button type="button" class="chip ${state.gastosViagemShowAll ? "on" : ""}" data-gastos-viagem-todas-datas>Todas as datas</button>`
-                : ""
-        }
-        ${kind === "despesa" || kind === "alasca" ? somenteRecorrentesFilterHtml() : ""}
+        <button type="button" class="chip ${state.despesasShowAll ? "on" : ""}" data-despesas-todas-datas>Todas as datas</button>
         ${state.catFilter ? `<button type="button" class="chip chip-cat on" data-clear-cat>✕ ${esc(state.catFilter)}</button>` : ""}
       </div>
       ${list || `<div class="empty">${esc(emptyMsg)}</div>`}
@@ -3061,14 +3178,7 @@ function painelCategoriasPieHtml() {
 
 function painelView(m) {
   const { start, end } = painelPeriodBounds();
-  const fonteLbl =
-    m.painelFonte === "alasca" ? "Alasca" : m.painelFonte === "viagem" ? "Viagem" : "Despesas";
-  const viagemOpts = viagensNomes()
-    .map(
-      (n) =>
-        `<option value="${esc(n)}" ${state.painelViagem === n ? "selected" : ""}>${esc(n)}</option>`
-    )
-    .join("");
+  const fonteLbl = grupoFiltroLabel(state.grupoFiltro);
   return `
     <div class="scroll">
       ${renderInstallHint()}
@@ -3085,21 +3195,11 @@ function painelView(m) {
         <label class="period-field"><span>Fim</span><input type="date" id="painelAte" value="${esc(end)}" /></label>
         <button type="button" class="period-go" data-refresh id="btnPainelPeriod">Atualizar</button>
       </div>
-      <div class="chips painel-fonte">
-        <button type="button" class="chip ${state.painelFonte === "despesas" ? "on" : ""}" data-painel-fonte="despesas">Despesas</button>
-        <button type="button" class="chip ${state.painelFonte === "alasca" ? "on" : ""}" data-painel-fonte="alasca">Alasca</button>
-        <button type="button" class="chip ${state.painelFonte === "viagem" ? "on" : ""}" data-painel-fonte="viagem">Viagem</button>
-        ${state.painelFonte !== "viagem" ? somenteRecorrentesFilterHtml({ short: true }) : ""}
+      <div class="lista-grupo-toolbar painel-grupo-toolbar">
+        <label class="grupo-filtro-field"><span>Grupo</span>${grupoFiltroSelectHtml("painelGrupoFiltro", state.grupoFiltro)}</label>
+        ${!isGrupoViagem(state.grupoFiltro) ? somenteRecorrentesFilterHtml({ short: true }) : ""}
       </div>
-      <div class="painel-viagem-pick ${state.painelFonte === "viagem" ? "" : "hidden"}">
-        <label class="period-field" style="flex:1"><span>Viagem</span>
-          <select id="painelViagemSel">
-            <option value="">Todas as viagens</option>
-            ${viagemOpts}
-          </select>
-        </label>
-      </div>
-      <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b>${state.painelFonte === "viagem" && state.painelViagem ? ` · ${esc(state.painelViagem)}` : ""} · período selecionado</p>
+      <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b> · período selecionado</p>
       ${planilhaRefHint()}
       <div class="grid2">
         <div class="kpi"><span>VALOR</span><b style="color:var(--rose)">${brl(m.valorPago)}</b><small class="kpi-hint">só pagas</small></div>
@@ -3213,19 +3313,20 @@ function mesView() {
 
 function despesasView() {
   syncPainelPeriodForListTabs();
-  const total = state.despesas.length;
+  const totalAll =
+    state.despesas.length + state.alaskaDespesas.length + state.gastosViagem.length;
+  const n = filteredUnifiedExpenseEntries().length;
+  const filtroLbl = grupoFiltroLabel(state.grupoFiltro);
   let sub;
   let emptyMsg;
   if (state.despesasShowAll) {
-    sub = `Todas as datas · ${total} na planilha`;
-    emptyMsg = "Nenhuma despesa na planilha. Toque no + para lançar.";
+    sub = `${filtroLbl} · Todas as datas · ${n} visíveis (${totalAll} no total)`;
+    emptyMsg = "Nenhum lançamento neste filtro. Toque no + para lançar.";
   } else {
-    const n = despesasInListPeriod().length;
-    sub = `${painelPeriodTitleLabel()} · ${n} no período (${total} na planilha)`;
-    emptyMsg = "Nenhuma despesa neste período. Ajuste as datas no Painel ou toque em Todas as datas.";
+    sub = `${filtroLbl} · ${painelPeriodTitleLabel()} · ${n} no período (${totalAll} no total)`;
+    emptyMsg = "Nenhum lançamento neste período/filtro. Ajuste datas no Painel ou toque em Todas as datas.";
   }
-  return expenseTabView({
-    kind: "despesa",
+  return unifiedDespesasListView({
     subtitle: sub,
     title: "Despesas",
     fabId: "fab",
@@ -3271,9 +3372,9 @@ function sheetView() {
   const f = state.form;
   const L = state.listas;
   const isRec = state.sheetKind === "receita";
-  const isAlaska = state.sheetKind === "alasca";
-  const isGastoViagem = state.sheetKind === "gastoviagem";
-  const viagemOpts = viagensNomes();
+  const aloc = f.alocacaoGrupo || state.form.alocacaoGrupo || GRUPO_DESPESAS;
+  const isAlaska = !isRec && aloc === GRUPO_ALASCA;
+  const isGastoViagem = !isRec && isGrupoViagem(aloc);
   const catOpts = isAlaska
     ? L.categoriasAlasca?.length
       ? L.categoriasAlasca
@@ -3302,20 +3403,16 @@ function sheetView() {
         </div>`
     : `
         <div class="field"><label>Descrição</label><input id="fDesc" value="${esc(f.descricao)}" placeholder="Ex.: IPTU casa da praia" /></div>
+        <div class="field"><label>Grupo</label>${grupoFiltroSelectHtml("fAlocacaoGrupo", aloc, {
+          forAlocacao: true,
+          extraTripNome: isGastoViagem ? f.viagem || viagemNomeFromGrupo(aloc) : "",
+        })}</div>
         <div class="field"><label>Categoria</label><select id="fCat">${options(catOpts, f.categoria)}</select></div>
         ${
           state.editingRow
             ? `<div class="field"><label>Lançamento</label><p class="field-static">${esc(
                 formatDtLancamentoDisplay(f.dtLancamento) || "—"
               )}</p></div>`
-            : ""
-        }
-        ${
-          isGastoViagem
-            ? `<div class="field"><label>Viagem</label><select id="fViagem">${options(
-                viagemOpts.length ? viagemOpts : [f.viagem || ""].filter(Boolean),
-                f.viagem || state.painelViagem || viagemOpts[0] || ""
-              )}</select></div>`
             : ""
         }
         <div class="row2">
@@ -3370,21 +3467,7 @@ function sheetView() {
     <div class="sheet ${state.sheetOpen ? "open" : ""}" id="sheet">
       <div class="sheet-head">
         <h2>${
-          state.editingRow
-            ? isRec
-              ? "Editar receita"
-              : isGastoViagem
-                ? "Editar gasto na viagem"
-                : isAlaska
-                  ? "Editar Alasca"
-                  : "Editar despesa"
-            : isRec
-              ? "Nova receita"
-              : isGastoViagem
-                ? "Novo gasto na viagem"
-                : isAlaska
-                  ? "Novo lançamento Alasca"
-                  : "Nova despesa"
+          state.editingRow ? (isRec ? "Editar receita" : "Editar despesa") : isRec ? "Nova receita" : "Nova despesa"
         }</h2>
         <div class="sheet-head-actions">
           ${editingDesp ? `<button type="button" class="sheet-del" id="btnDeleteDesp" aria-label="Excluir despesa"><span>🗑</span></button>` : ""}
@@ -3403,9 +3486,11 @@ function appView() {
   if (state.tab === "painel") body = painelView(m);
   else if (state.tab === "despesas") body = despesasView();
   else if (state.tab === "categorias") body = categoriasView();
-  else if (state.tab === "alasca") body = alascaView();
   else if (state.tab === "viagens") body = minhasViagensView();
-  else if (state.tab === "gastosviagem") body = gastosViagemView();
+  else if (state.tab === "alasca" || state.tab === "gastosviagem") {
+    state.tab = "despesas";
+    body = despesasView();
+  }
   else body = painelView(m);
   const orc = state.orcamentoOpen ? orcamentoOverlay(m) : "";
   return `<div class="app ${state.loading ? "busy" : ""}">${body}${bottomDock()}${orc}${categoriaSheetView()}${viagemCadastroSheetView()}${sheetView()}${recorrenteNextOverlayHtml()}
@@ -3460,6 +3545,7 @@ async function saveRecurringNextMonth() {
   state.form.realizado = "";
   state.form.dataPagamento = "";
   state.form.recorrente = "Sim";
+  state.form.alocacaoGrupo = kindToAlocacaoGrupo(kind, p.form.viagem);
   try {
     await saveSheet({ explicitKind: kind });
   } finally {
@@ -3471,9 +3557,10 @@ function scrollToSearchHit() {
   if (!state.searchHitRow) return;
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      document
-        .querySelector(`.item[data-row="${state.searchHitRow}"]`)
-        ?.scrollIntoView({ block: "center", behavior: "smooth" });
+      const sel = state.searchHitKind
+        ? `.item[data-row="${state.searchHitRow}"][data-kind="${state.searchHitKind}"]`
+        : `.item[data-row="${state.searchHitRow}"]`;
+      document.querySelector(sel)?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
   });
 }
@@ -3519,7 +3606,12 @@ function readFormFromDom() {
   if ($("fPgto")) state.form.dataPagamento = $("fPgto").value;
   if ($("fTipoPgto")) state.form.tipoPgto = $("fTipoPgto").value;
   if ($("fRecb")) state.form.dataRecebimento = $("fRecb").value;
-  if ($("fViagem")) state.form.viagem = $("fViagem").value;
+  if ($("fAlocacaoGrupo")) {
+    state.form.alocacaoGrupo = $("fAlocacaoGrupo").value;
+    if (grupoAlocacaoToKind(state.form.alocacaoGrupo) === "gastoviagem") {
+      state.form.viagem = viagemNomeFromGrupo(state.form.alocacaoGrupo);
+    }
+  }
   if ($("fCat")) {
     state.form.categoria = $("fCat").value;
     state.form.tipo = $("fTipo").value;
@@ -3533,21 +3625,24 @@ function readFormFromDom() {
 
 function openNew(kind = "despesa") {
   state.editingRow = null;
+  state._editOriginalKind = null;
   state.moreOpen = false;
-  state.sheetKind = kind;
-  state.form = blankForm(kind);
-  if (kind === "despesa" || kind === "alasca" || kind === "gastoviagem") {
+  const aloc = defaultAlocacaoFromFiltro();
+  const expenseKind = kind === "receita" ? "receita" : grupoAlocacaoToKind(aloc);
+  state.sheetKind = expenseKind;
+  state.form = blankForm(expenseKind === "receita" ? "receita" : "despesa");
+  if (expenseKind !== "receita") {
+    state.form.alocacaoGrupo = aloc;
     const opts =
-      kind === "alasca"
+      expenseKind === "alasca"
         ? state.listas.categoriasAlasca
-        : kind === "gastoviagem"
-          ? state.listas.categoriasDespesas
-          : state.listas.categoriasDespesas;
+        : state.listas.categoriasDespesas;
     const fallback = state.listas.categorias;
     const pick = (opts && opts[0]) || (fallback && fallback[0]);
     if (pick) state.form.categoria = pick;
-    if (kind === "gastoviagem") {
-      state.form.viagem = state.painelViagem || viagensNomes()[0] || "";
+    if (expenseKind === "gastoviagem") {
+      state.form.viagem =
+        viagemNomeFromGrupo(aloc) || viagensAtivas()[0]?.nome || state.viagens[0]?.nome || "";
     }
   }
   if (kind === "receita" && state.listas.fontes[0]) state.form.fonte = state.listas.fontes[0];
@@ -3568,6 +3663,7 @@ function openEdit(row, kind = "despesa") {
   if (!d) return;
   state.editingRow = row;
   state.sheetKind = kind;
+  state._editOriginalKind = kind;
   state.moreOpen = false;
   if (kind === "receita") {
     state.form = {
@@ -3598,10 +3694,32 @@ function openEdit(row, kind = "despesa") {
       observacoes: d.observacoes,
       viagem: d.viagem || "",
       dtLancamento: d.dtLancamento || "",
+      alocacaoGrupo: kindToAlocacaoGrupo(kind, d.viagem),
     };
   }
   state.sheetOpen = true;
   render();
+}
+
+async function deleteExpenseRowOnly(row, kind) {
+  const sheetId =
+    kind === "alasca"
+      ? await getAlaskaSheetId()
+      : kind === "gastoviagem"
+        ? await getGastosViagemSheetId()
+        : await getDespesasSheetId();
+  await api(":batchUpdate", {
+    method: "POST",
+    body: JSON.stringify({
+      requests: [
+        {
+          deleteDimension: {
+            range: { sheetId, dimension: "ROWS", startIndex: row - 1, endIndex: row },
+          },
+        },
+      ],
+    }),
+  });
 }
 
 function despesaDataStartRow(meta) {
@@ -3653,9 +3771,19 @@ async function saveSheet(opts = {}) {
   if (state._saveSheetBusy) return;
   readFormFromDom();
   const f = state.form;
-  const kind =
-    state.sheetKind === "receita" ? "receita" : resolveExpenseKind(opts.explicitKind ?? state.sheetKind);
+  const origKind = state._editOriginalKind;
+  const origRow = state.editingRow;
+  let kind =
+    state.sheetKind === "receita"
+      ? "receita"
+      : opts.explicitKind
+        ? normalizeExpenseKind(opts.explicitKind)
+        : grupoAlocacaoToKind(f.alocacaoGrupo || GRUPO_DESPESAS);
+  if (kind === "gastoviagem") {
+    f.viagem = viagemNomeFromGrupo(f.alocacaoGrupo) || String(f.viagem || "").trim();
+  }
   if (kind !== "receita") state.sheetKind = kind;
+  const kindChanged = kind !== "receita" && origRow && origKind && origKind !== kind;
   const isRec = kind === "receita";
   const isAlaska = kind === "alasca";
   const isGastoViagem = kind === "gastoviagem";
@@ -3766,10 +3894,12 @@ async function saveSheet(opts = {}) {
       ? state._alaskaSheetValues
       : state._despSheetValues;
   const row =
-    state.editingRow ||
-    (isRec
-      ? firstEmptyRow(meta, rows, sheetValues)
-      : await resolveNewDespRow(sheet, meta, rows));
+    kindChanged
+      ? await resolveNewDespRow(sheet, meta, rows)
+      : state.editingRow ||
+        (isRec
+          ? firstEmptyRow(meta, rows, sheetValues)
+          : await resolveNewDespRow(sheet, meta, rows));
   if (!isRec && !state.editingRow && row < DESP_DATA_START) {
     showToast(`Gravação na linha ${row} inválida. Toque Atualizar e tente de novo.`);
     return;
@@ -3838,8 +3968,18 @@ async function saveSheet(opts = {}) {
       method: "POST",
       body: JSON.stringify({ valueInputOption: "USER_ENTERED", data }),
     });
+    if (kindChanged && origRow) {
+      try {
+        await deleteExpenseRowOnly(origRow, origKind);
+      } catch (moveErr) {
+        showToast(
+          `Salvo no novo grupo, mas não foi possível remover a linha antiga: ${moveErr.message || moveErr}`
+        );
+      }
+    }
     state.sheetOpen = false;
     state.editingRow = null;
+    state._editOriginalKind = null;
     showToast("Salvo. Status e % calculam na planilha.");
     await refresh();
     if (savedFormSnap) {
@@ -4047,11 +4187,14 @@ function showToast(msg) {
 function syncPainelPeriodFromDom() {
   const de = document.getElementById("painelDe");
   const ate = document.getElementById("painelAte");
-  const vs = document.getElementById("painelViagemSel");
   if (de) state.painelDe = de.value;
   if (ate) state.painelAte = ate.value;
-  if (vs) state.painelViagem = vs.value || "";
   savePainelPeriodToStore();
+}
+
+function setGrupoFiltro(val) {
+  state.grupoFiltro = val || GRUPO_DESPESAS;
+  render();
 }
 
 function goFullscreenApp() {
@@ -4093,6 +4236,7 @@ function syncViagemFormFromDom() {
   if ($("fViagemIni")) state.viagemCadastroForm.inicio = $("fViagemIni").value;
   if ($("fViagemFim")) state.viagemCadastroForm.fim = $("fViagemFim").value;
   if ($("fViagemPrev")) state.viagemCadastroForm.previsto = $("fViagemPrev").value;
+  if ($("fViagemAtiva")) state.viagemCadastroForm.ativa = $("fViagemAtiva").checked;
 }
 
 function doPagoSwitch() {
@@ -4156,9 +4300,13 @@ function bindFormInputs() {
         render();
         return;
       }
-      if (e.target.id === "painelViagemSel") {
-        state.painelViagem = e.target.value || "";
-        savePainelPeriodToStore();
+      if (e.target.id === "painelGrupoFiltro" || e.target.id === "listaGrupoFiltro") {
+        setGrupoFiltro(e.target.value);
+        return;
+      }
+      if (e.target.id === "fAlocacaoGrupo") {
+        readFormFromDom();
+        state.sheetKind = grupoAlocacaoToKind(state.form.alocacaoGrupo);
         render();
         return;
       }
@@ -4264,24 +4412,10 @@ function bindRootActions() {
       if (state.viagemDeleteConfirm?.row) deleteViagemRow(state.viagemDeleteConfirm.row);
       return;
     }
-    const alascaAllBtn = e.target.closest("[data-alasca-todas-datas]");
-    if (alascaAllBtn) {
-      e.preventDefault();
-      state.alascaShowAll = !state.alascaShowAll;
-      render();
-      return;
-    }
     const despesasAllBtn = e.target.closest("[data-despesas-todas-datas]");
     if (despesasAllBtn) {
       e.preventDefault();
       state.despesasShowAll = !state.despesasShowAll;
-      render();
-      return;
-    }
-    const gastosViagemAllBtn = e.target.closest("[data-gastos-viagem-todas-datas]");
-    if (gastosViagemAllBtn) {
-      e.preventDefault();
-      state.gastosViagemShowAll = !state.gastosViagemShowAll;
       render();
       return;
     }
@@ -4309,13 +4443,10 @@ function bindRootActions() {
       saveSheet();
       return;
     }
-    const fabBtn = e.target.closest("#fab, #fabAlaska, #fabGastoViagem, #fabRec");
+    const fabBtn = e.target.closest("#fab, #fabRec");
     if (fabBtn) {
       e.preventDefault();
-      const id = fabBtn.id;
-      if (id === "fabAlaska") openNew("alasca");
-      else if (id === "fabGastoViagem") openNew("gastoviagem");
-      else if (id === "fabRec") openNew("receita");
+      if (fabBtn.id === "fabRec") openNew("receita");
       else openNew("despesa");
       return;
     }
@@ -4340,22 +4471,9 @@ function bindRootActions() {
       state.filtro = "todas";
       state.query = "";
       state.searchHitRow = null;
-      state.tab =
-        state.painelFonte === "alasca"
-          ? "alasca"
-          : state.painelFonte === "viagem"
-            ? "gastosviagem"
-            : "despesas";
+      state.searchHitKind = null;
+      state.tab = "despesas";
       state.sheetOpen = false;
-      render();
-      return;
-    }
-    const painelFonteBtn = e.target.closest("[data-painel-fonte]");
-    if (painelFonteBtn) {
-      e.preventDefault();
-      state.painelFonte = painelFonteBtn.dataset.painelFonte;
-      if (state.painelFonte !== "viagem") state.painelViagem = "";
-      savePainelPeriodToStore();
       render();
       return;
     }
@@ -4397,15 +4515,7 @@ function bindRootActions() {
       state.categoriaSheetOpen = false;
       state.viagemSheetOpen = false;
       state.deleteConfirm = null;
-      if (
-        (tabBtn.dataset.tab === "alasca" || tabBtn.dataset.tab === "despesas") &&
-        state.filtro === "atrasadas"
-      ) {
-        state.filtro = "todas";
-      }
-      if (tabBtn.dataset.tab !== "alasca") state.alascaShowAll = false;
       if (tabBtn.dataset.tab !== "despesas") state.despesasShowAll = false;
-      if (tabBtn.dataset.tab !== "gastosviagem") state.gastosViagemShowAll = false;
       render();
       return;
     }
