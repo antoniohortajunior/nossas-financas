@@ -1,4 +1,4 @@
-const APP_VERSION = "99";
+const APP_VERSION = "100";
 const GRUPO_TODOS = "todos";
 const GRUPO_DESPESAS = "despesas";
 const GRUPO_ALASCA = "alasca";
@@ -1598,7 +1598,7 @@ function savePainelPeriodToStore() {
 }
 
 function painelSomenteRecorrentesAtivo() {
-  return state.somenteRecorrentes && !isGrupoViagem(state.grupoFiltro);
+  return state.somenteRecorrentes;
 }
 
 function despesasPainelDataset() {
@@ -3178,7 +3178,6 @@ function painelCategoriasPieHtml() {
 
 function painelView(m) {
   const { start, end } = painelPeriodBounds();
-  const fonteLbl = grupoFiltroLabel(state.grupoFiltro);
   return `
     <div class="scroll">
       ${renderInstallHint()}
@@ -3197,10 +3196,8 @@ function painelView(m) {
       </div>
       <div class="lista-grupo-toolbar painel-grupo-toolbar">
         <label class="grupo-filtro-field"><span>Grupo</span>${grupoFiltroSelectHtml("painelGrupoFiltro", state.grupoFiltro)}</label>
-        ${!isGrupoViagem(state.grupoFiltro) ? somenteRecorrentesFilterHtml({ short: true }) : ""}
+        ${somenteRecorrentesFilterHtml({ short: true })}
       </div>
-      <p class="muted painel-period-hint">Painel: <b>${esc(fonteLbl)}</b> · período selecionado</p>
-      ${planilhaRefHint()}
       <div class="grid2">
         <div class="kpi"><span>VALOR</span><b style="color:var(--rose)">${brl(m.valorPago)}</b><small class="kpi-hint">só pagas</small></div>
         <div class="kpi"><span>A PAGAR</span><b style="color:var(--violet)">${brl(m.pagar)}</b><small class="kpi-hint">em aberto</small></div>
