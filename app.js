@@ -1,4 +1,4 @@
-const APP_VERSION = "100";
+const APP_VERSION = "101";
 const GRUPO_TODOS = "todos";
 const GRUPO_DESPESAS = "despesas";
 const GRUPO_ALASCA = "alasca";
@@ -376,6 +376,24 @@ function expenseGrupoLabel(kind, d) {
   if (kind === "alasca") return "Alasca";
   if (kind === "gastoviagem") return String(d?.viagem || "").trim() || "Viagem";
   return "Despesas";
+}
+
+function viagemRowToneIndex(viagemNome) {
+  const nome = String(viagemNome || "").trim();
+  if (!nome) return 0;
+  const order = state.viagens.map((v) => String(v.nome || "").trim());
+  const i = order.indexOf(nome);
+  if (i >= 0) return i % 6;
+  let h = 0;
+  for (let c = 0; c < nome.length; c++) h = (h * 31 + nome.charCodeAt(c)) >>> 0;
+  return h % 6;
+}
+
+/** Classe de fundo do card na lista unificada (por grupo). */
+function expenseItemGrupoClass(kind, d) {
+  if (kind === "alasca") return "item-grupo-alasca";
+  if (kind === "gastoviagem") return `item-grupo-viagem item-grupo-viagem-${viagemRowToneIndex(d?.viagem)}`;
+  return "item-grupo-despesa";
 }
 
 function grupoFiltroLabel(grupo = state.grupoFiltro) {
@@ -2950,7 +2968,7 @@ function unifiedDespesasListView({ subtitle, title, fabId, scrollId, emptyMsg })
   const list = sorted
     .map(
       ({ d, kind }) => `
-      <div class="item${d.sheetRow === hit && kind === hitKind ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
+      <div class="item ${expenseItemGrupoClass(kind, d)}${d.sheetRow === hit && kind === hitKind ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
         <span class="check ${d.pago ? "yes" : ""}" data-toggle-kind="${kind}" data-toggle-row="${d.sheetRow}">${d.pago ? "✓" : ""}</span>
         <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despListSubline(d, kind, { showGrupo: true })}</small></span>
         <span class="right"><b>${brl(despValor(d))}</b><span class="pill ${pillClass(despesaStatusLabel(d))}">${esc(despesaStatusLabel(d))}</span></span>

@@ -518,8 +518,19 @@ body {
 .item.search-hit {
   border-color: var(--teal);
   box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.22);
-  background: #f0fdfa;
 }
+.item.item-grupo-despesa { background: #fff; }
+.item.item-grupo-alasca { background: #ecfdf5; border-color: #a7f3d0; }
+.item.item-grupo-viagem { border-color: #e2e8f0; }
+.item.item-grupo-viagem-0 { background: #f5f3ff; border-color: #ddd6fe; }
+.item.item-grupo-viagem-1 { background: #fff7ed; border-color: #fed7aa; }
+.item.item-grupo-viagem-2 { background: #eff6ff; border-color: #bfdbfe; }
+.item.item-grupo-viagem-3 { background: #fdf4ff; border-color: #f5d0fe; }
+.item.item-grupo-viagem-4 { background: #fefce8; border-color: #fde047; }
+.item.item-grupo-viagem-5 { background: #f1f5f9; border-color: #cbd5e1; }
+.item.search-hit.item-grupo-despesa { background: #f0fdfa; }
+.item.search-hit.item-grupo-alasca { background: #d1fae5; }
+.item.search-hit.item-grupo-viagem { background: #ecfdf5; }
 .item {
   margin-top: 8px;
   background: #fff;
