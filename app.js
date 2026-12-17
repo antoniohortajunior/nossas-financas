@@ -1,4 +1,4 @@
-const APP_VERSION = "95";
+const APP_VERSION = "96";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -383,14 +383,13 @@ function despesaStatusLabel(d) {
   return despesaConsideradaPaga(d) ? "Pago" : "Pendente";
 }
 
-/** Igual à fórmula de Status da planilha, mais Realizado preenchido com Pago? desmarcado. */
+/** Igual à fórmula de Status da planilha: Pago? marcado ou data em Pagamento. Realizado preenchido sozinho não paga. */
 function despesaConsideradaPaga(d) {
   if (!d) return false;
   if (truthy(d.pago)) return true;
   const st = String(cleanSheetStatus(d.status) || "").toLowerCase();
   if (st === "pago" || st === "paga" || st.startsWith("pago ") || st.startsWith("paga ")) return true;
   if (isoDatePrefix(d.dataPagamento)) return true;
-  if (num(d.realizado) > 0) return true;
   return false;
 }
 
