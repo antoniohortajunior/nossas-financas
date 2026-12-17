@@ -68,6 +68,16 @@ body {
 }
 .kpi b { display: block; font-size: 15px; margin-top: 4px; }
 .kpi span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.field-static {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .kpi-hint {
   display: block;
   font-size: 10px;
@@ -543,6 +553,18 @@ body {
 .item .mid { flex: 1; min-width: 0; }
 .item .mid b { display: block; font-size: 14px; }
 .item .mid small { color: var(--muted); font-size: 12px; }
+.item .mid small .rec-list-mark {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--teal);
+  opacity: 0.45;
+  margin: 0 2px;
+  vertical-align: middle;
+  position: relative;
+  top: -1px;
+}
 .item .right { text-align: right; }
 .pill {
   display: inline-block;

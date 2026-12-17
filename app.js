@@ -1,4 +1,4 @@
-const APP_VERSION = "96";
+const APP_VERSION = "98";
 /** Primeira linha de lançamentos nas abas Despesas / Alasca / Gastos Viagem (cabeçalho na linha 4). */
 const DESP_DATA_START = 5;
 const VIAGENS_SHEET = "Viagens";
@@ -2144,12 +2144,18 @@ function mesSummaries() {
   return rows.slice().reverse();
 }
 
-function despSubline(d) {
+const REC_LIST_MARK =
+  '<span class="rec-list-mark" title="Recorrente" aria-hidden="true"></span>';
+
+function despSubline(d, kind) {
+  const showRecMark =
+    (kind === "despesa" || kind === "alasca") && isRecorrenteSim(d.recorrente);
+  const rec = showRecMark ? REC_LIST_MARK : "";
   const parts = [];
-  if (d.vencimento) parts.push(`vence ${isoToBRShort(d.vencimento)}`);
+  if (d.vencimento) parts.push(`vence${rec} ${isoToBRShort(d.vencimento)}`);
   if (despesaConsideradaPaga(d)) {
     const pg = despPgtoDate(d);
-    if (pg) parts.push(`pgto ${isoToBRShort(pg)}`);
+    if (pg) parts.push(`pgto${rec} ${isoToBRShort(pg)}`);
   }
   if (!parts.length && d.tipo) parts.push(esc(d.tipo));
   const head = d.viagem ? `${esc(d.viagem)} · ${esc(d.categoria)}` : esc(d.categoria);
@@ -2193,6 +2199,28 @@ function despDtLancamentoSortKey(d) {
   const h = m[4] != null ? String(Number(m[4])).padStart(2, "0") : "00";
   const min = m[5] != null ? String(Number(m[5])).padStart(2, "0") : "00";
   return `${y}-${mo}-${day}T${h}:${min}`;
+}
+
+function formatDtLancamentoDisplay(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}(\s+\d{1,2}:\d{2})?/.test(s)) return s;
+  const key = despDtLancamentoSortKey({ dtLancamento: s });
+  const m = key.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return s;
+  return `${Number(m[3])}/${Number(m[2])}/${m[1]} ${m[4]}:${m[5]}`;
+}
+
+/** Linha secundária do card na lista (sem data/hora de lançamento em Despesas/Alasca). */
+function despListSubline(d, kind) {
+  let line = despSubline(d, kind);
+  if (kind === "despesa" || kind === "alasca") {
+    const lan = formatDtLancamentoDisplay(d.dtLancamento);
+    if (lan && line.startsWith(lan + " · ")) line = line.slice(lan.length + 3);
+    else if (lan && line === lan) line = esc(d.categoria || d.viagem || "");
+    else line = line.replace(/^\d{1,2}\/\d{1,2}\/\d{4}\s+\d{1,2}:\d{2}\s*·\s*/, "");
+  }
+  return line;
 }
 
 function sortedDespesas() {
@@ -2794,7 +2822,7 @@ function expenseTabView({ kind, subtitle, title, fabId, scrollId, emptyMsg }) {
       (d) => `
       <div class="item${d.sheetRow === hit ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
         <span class="check ${d.pago ? "yes" : ""}" data-toggle-kind="${kind}" data-toggle-row="${d.sheetRow}">${d.pago ? "✓" : ""}</span>
-        <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despSubline(d)}</small></span>
+        <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despListSubline(d, kind)}</small></span>
         <span class="right"><b>${brl(despValor(d))}</b><span class="pill ${pillClass(despesaStatusLabel(d))}">${esc(despesaStatusLabel(d))}</span></span>
       </div>`
     )
@@ -3276,6 +3304,13 @@ function sheetView() {
         <div class="field"><label>Descrição</label><input id="fDesc" value="${esc(f.descricao)}" placeholder="Ex.: IPTU casa da praia" /></div>
         <div class="field"><label>Categoria</label><select id="fCat">${options(catOpts, f.categoria)}</select></div>
         ${
+          state.editingRow
+            ? `<div class="field"><label>Lançamento</label><p class="field-static">${esc(
+                formatDtLancamentoDisplay(f.dtLancamento) || "—"
+              )}</p></div>`
+            : ""
+        }
+        ${
           isGastoViagem
             ? `<div class="field"><label>Viagem</label><select id="fViagem">${options(
                 viagemOpts.length ? viagemOpts : [f.viagem || ""].filter(Boolean),
@@ -3562,6 +3597,7 @@ function openEdit(row, kind = "despesa") {
       parcela: d.parcela,
       observacoes: d.observacoes,
       viagem: d.viagem || "",
+      dtLancamento: d.dtLancamento || "",
     };
   }
   state.sheetOpen = true;
