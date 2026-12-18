@@ -1,4 +1,4 @@
-const APP_VERSION = "103";
+const APP_VERSION = "104";
 const GRUPO_TODOS = "todos";
 const GRUPO_DESPESAS = "despesas";
 const GRUPO_ALASCA = "alasca";
@@ -394,6 +394,26 @@ function viagemRowToneIndex(viagemNome) {
   let h = 0;
   for (let c = 0; c < nome.length; c++) h = (h * 31 + nome.charCodeAt(c)) >>> 0;
   return h % 6;
+}
+
+const SVG_PGTO_PIX = `<svg class="pgto-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M11.2 2.2 8.5 4.9l2.7 2.7 2.7-2.7zm-5.4 5.4L3.1 10.3l2.7 2.7 2.7-2.7zm10.8 0-2.7 2.7 2.7 2.7 2.7-2.7zm-5.4 5.4-2.7 2.7 2.7 2.7 2.7-2.7zM6.5 18.1l-2.7 2.7 2.7 2.7 2.7-2.7zm10.8 0-2.7 2.7 2.7 2.7 2.7-2.7z"/></svg>`;
+
+const SVG_PGTO_CREDITO = `<svg class="pgto-svg" viewBox="0 0 24 24" width="20" height="18" aria-hidden="true"><rect x="1.5" y="5" width="17" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="1.5" y1="9.5" x2="18.5" y2="9.5" stroke="currentColor" stroke-width="1.4"/><path d="M16.5 2.5 21 5 16.5 7.5Z" fill="currentColor"/></svg>`;
+
+function expensePgtoIconHtml(tipoPgto) {
+  const t = String(tipoPgto || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "");
+  if (!t) return "";
+  if (t.includes("pix")) {
+    return `<span class="pgto-ico pgto-pix" title="Pix">${SVG_PGTO_PIX}</span>`;
+  }
+  if (t.includes("credit") || t.includes("credito")) {
+    return `<span class="pgto-ico pgto-credito" title="Cartão de crédito">${SVG_PGTO_CREDITO}</span>`;
+  }
+  return "";
 }
 
 /** Classe de fundo do card na lista unificada (por grupo). */
@@ -3015,7 +3035,7 @@ function unifiedDespesasListView({ subtitle, title, fabId, scrollId, emptyMsg })
       <div class="item ${expenseItemGrupoClass(kind, d)}${d.sheetRow === hit && kind === hitKind ? " search-hit" : ""}" data-row="${d.sheetRow}" data-kind="${kind}" role="button" tabindex="0">
         <span class="check ${d.pago ? "yes" : ""}" data-toggle-kind="${kind}" data-toggle-row="${d.sheetRow}">${d.pago ? "✓" : ""}</span>
         <span class="mid"><b>${esc(d.descricao || "(sem descrição)")}</b><small>${despListSubline(d, kind, { showGrupo: true })}</small></span>
-        <span class="right"><b>${brl(despValor(d))}</b><span class="pill ${pillClass(despesaStatusLabel(d))}">${esc(despesaStatusLabel(d))}</span></span>
+        <span class="right">${expensePgtoIconHtml(d.tipoPgto)}<b>${brl(despValor(d))}</b><span class="pill ${pillClass(despesaStatusLabel(d))}">${esc(despesaStatusLabel(d))}</span></span>
       </div>`
     )
     .join("");
